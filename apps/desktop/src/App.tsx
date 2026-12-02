@@ -1636,6 +1636,8 @@ export function App() {
       getSelectedIds: () =>
         (activeDs() ?? ds).bus.getDocument().selection,
       getCursor: () => cursorWorldRef.current,
+      getPickToleranceWorld: () =>
+        screenToleranceToWorld(cameraRef.current, pickboxPxRef.current),
       activateTool: (tool: string) => {
         if (!activeDs()) return;
         activateToolOnly(tool as ToolId);
@@ -1774,8 +1776,11 @@ export function App() {
       beginPanTool: () => navApiRef.current.beginPanTool(),
     };
     // One engine per session — bind once; do not share across sessions.
+    // Always refresh host so pick-tolerance / camera refs stay current.
     if (!ds.engine) {
       bindSessionEngine(ds, host, createDefaultEngineRegistry());
+    } else {
+      ds.engine.setHost(host);
     }
     engineRef.current = ds.engine;
     refreshEngineUi();
@@ -1860,6 +1865,36 @@ export function App() {
     const raw = commandLineRef.current;
     const buf = raw.trim();
     const s = sessionRef.current;
+    // Match physical Enter: finish AREA Points / Add-Subtract before engine confirm.
+    if (!eng.isRunning()) {
+      if (s.activeTool === 'area' && s.areaMode === 'points' && buf.length === 0) {
+        const finished = finishAreaPoints(s, busRef.current);
+        syncSession(finished);
+        eng.completeHandoff();
+        clearCommandLine();
+        setRectLengthText('');
+        setRectWidthText('');
+        refreshEngineUi();
+        setCommandFeedback(finished.statusMessage);
+        return;
+      }
+      if (
+        s.activeTool === 'area' &&
+        (s.areaMode === 'add' || s.areaMode === 'subtract') &&
+        (s.areaSession?.entries.length ?? 0) > 0 &&
+        buf.length === 0
+      ) {
+        const finished = finishAreaSession(s, busRef.current);
+        syncSession(finished);
+        eng.completeHandoff();
+        clearCommandLine();
+        setRectLengthText('');
+        setRectWidthText('');
+        refreshEngineUi();
+        setCommandFeedback(finished.statusMessage);
+        return;
+      }
+    }
     // P4-C2: PL session Close/Undo options preempt global aliases (e.g. C→CIRCLE).
     if (
       s.activeTool === 'polyline' &&
@@ -4517,6 +4552,8 @@ export function App() {
     }
 
     if (wasPanning || event.button !== 0) return;
+    // Clear continuous-command post-commit point gate (DIM / LINE / etc.).
+    engineRef.current?.notifyPointerUp();
     if (workspaceModeRef.current === 'PAPER_SPACE') return;
 
     const world = getWorldFromEvent(event);

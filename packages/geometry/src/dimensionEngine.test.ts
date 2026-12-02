@@ -16,9 +16,12 @@ import {
   dimensionMeasuredValue,
   linearDimensionDraft,
   nearestLinearTarget,
+  nearestRadialTarget,
+  OBJECT_HIT_TOLERANCE,
   refreshModelSpaceDimensions,
   threePointAngle,
 } from './dimensionEngine.js';
+import type { CircleEntity } from '@ratecad/core';
 
 function line(id: string, x2: number, y2: number): LineEntity {
   return {
@@ -67,6 +70,34 @@ describe('dimension measurement', () => {
     const draft = linearDimensionDraft(hit!.start, hit!.end, { x: 5, y: 2 }, 'smart');
     expect(dimensionMeasuredValue(draft!)).toBeCloseTo(10);
     expect(nearestLinearTarget(entities, { x: 5, y: 1 })).toBeNull();
+  });
+
+  it('picks radial targets with screen-scaled aperture, not geometry epsilon', () => {
+    const circle: CircleEntity = {
+      id: 'c1',
+      type: 'circle',
+      layerId: '0',
+      visible: true,
+      locked: false,
+      geometry: { center: { x: 0, y: 0 }, radius: 10 },
+      properties: {},
+    };
+    const entities = [circle];
+    // Off the circumference by 0.2 world — fails exact snap epsilon, hits pickbox tol.
+    const offCurve = { x: 10.2, y: 0 };
+    expect(nearestRadialTarget(entities, offCurve, OBJECT_HIT_TOLERANCE)).toBeNull();
+    const hit = nearestRadialTarget(entities, offCurve, 0.25);
+    expect(hit).not.toBeNull();
+    expect(hit!.radius).toBe(10);
+    expect(hit!.entityId).toBe('c1');
+    // Prefer nearest of two overlapping curves.
+    const smaller: CircleEntity = {
+      ...circle,
+      id: 'c2',
+      geometry: { center: { x: 0, y: 0 }, radius: 10.05 },
+    };
+    const nearer = nearestRadialTarget([circle, smaller], { x: 10.02, y: 0 }, 0.1);
+    expect(nearer?.entityId).toBe('c1');
   });
 
   it('chooses aligned beside a slope and horizontal or vertical past the ends', () => {

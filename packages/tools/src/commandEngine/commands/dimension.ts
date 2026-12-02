@@ -16,6 +16,7 @@ import {
   linearDimensionDraft,
   nearestLinearTarget,
   nearestRadialTarget,
+  OBJECT_HIT_TOLERANCE,
   pointOnCircle,
   radialDimensionDraft,
   threePointAngle,
@@ -30,6 +31,12 @@ import type {
   CadEngineCommand,
   CadPromptDefinition,
 } from '../types.js';
+
+/** Prefer zoom-scaled pick aperture; fall back to exact-snap epsilon. */
+function pickTol(ctx?: CadCommandContext): number {
+  const tol = ctx?.pickToleranceWorld;
+  return Number.isFinite(tol) && tol != null && tol > 0 ? tol : OBJECT_HIT_TOLERANCE;
+}
 
 type DimMode =
   | 'smart'
@@ -239,10 +246,11 @@ function radialRequest(state: DimState, target: RadialTarget, cursor: Vec2): 'sm
   return 'smart';
 }
 
-function hoverDraft(state: DimState, point: Vec2): DimensionDraft | null {
-  const entities = state.bus.getDocument().entities;
-  const linear = nearestLinearTarget(entities, point);
-  const radial = nearestRadialTarget(entities, point);
+function hoverDraft(state: DimState, point: Vec2, tol = OBJECT_HIT_TOLERANCE): DimensionDraft | null {
+  const doc = state.bus.getDocument();
+  const entities = doc.entities;
+  const linear = nearestLinearTarget(entities, point, tol, doc);
+  const radial = nearestRadialTarget(entities, point, tol, doc);
   if (state.mode === 'angular') {
     if (radial?.kind === 'arc') return arcAngleDraft(radial, point);
     return null;
@@ -262,7 +270,11 @@ function hoverDraft(state: DimState, point: Vec2): DimensionDraft | null {
   return null;
 }
 
-function draftFor(state: DimState, point: Vec2): DimensionDraft | null {
+function draftFor(
+  state: DimState,
+  point: Vec2,
+  tol = OBJECT_HIT_TOLERANCE,
+): DimensionDraft | null {
   if (state.mode === 'continue' || state.mode === 'baseline') {
     const previous = lastLinearDimension(state.bus.getDocument());
     if (!previous) return null;
@@ -356,7 +368,8 @@ function draftFor(state: DimState, point: Vec2): DimensionDraft | null {
     };
   }
   if (state.phase === 'angle-line' && state.angleLine) {
-    const second = nearestLinearTarget(state.bus.getDocument().entities, point);
+    const angleDoc = state.bus.getDocument();
+    const second = nearestLinearTarget(angleDoc.entities, point, tol, angleDoc);
     if (!second || sameEdge(state.angleLine, second)) return null;
     const wedge = angularDraft(
       state.angleLine.start,
@@ -375,7 +388,7 @@ function draftFor(state: DimState, point: Vec2): DimensionDraft | null {
       metadata: { useCcw: true },
     };
   }
-  if (state.phase === 'select') return hoverDraft(state, point);
+  if (state.phase === 'select') return hoverDraft(state, point, tol);
   return null;
 }
 
@@ -476,13 +489,13 @@ function createDimensionCommand(spec: DimSpec): CadEngineCommand {
       };
 
       if (state.mode === 'continue' || state.mode === 'baseline') {
-        const draft = draftFor(state, point);
+        const draft = draftFor(state, point, pickTol(ctx));
         if (!draft) return fail('No linear dimension to continue');
         return placed(draft);
       }
 
       if (state.phase === 'place' || state.phase === 'angle-p3') {
-        const draft = draftFor(state, point);
+        const draft = draftFor(state, point, pickTol(ctx));
         if (!draft) return fail('Dimension is degenerate — move the cursor and try again');
         return placed(draft);
       }
@@ -503,7 +516,13 @@ function createDimensionCommand(spec: DimSpec): CadEngineCommand {
       }
 
       if (state.phase === 'angle-line' && state.angleLine) {
-        const second = nearestLinearTarget(state.bus.getDocument().entities, point);
+        const angleDoc = state.bus.getDocument();
+        const second = nearestLinearTarget(
+          angleDoc.entities,
+          point,
+          pickTol(ctx),
+          angleDoc,
+        );
         if (!second || sameEdge(state.angleLine, second)) return fail('Select a second line');
         if (!angularDraft(state.angleLine.start, state.angleLine.end, second.start, second.end, point)) {
           return fail('Lines are parallel, collinear, or too short');
@@ -531,9 +550,11 @@ function createDimensionCommand(spec: DimSpec): CadEngineCommand {
         };
       }
 
-      const entities = state.bus.getDocument().entities;
-      const linear = nearestLinearTarget(entities, point);
-      const radial = nearestRadialTarget(entities, point);
+      const doc = state.bus.getDocument();
+      const entities = doc.entities;
+      const hitTol = pickTol(ctx);
+      const linear = nearestLinearTarget(entities, point, hitTol, doc);
+      const radial = nearestRadialTarget(entities, point, hitTol, doc);
 
       if (state.mode === 'angular') {
         if (radial?.kind === 'arc') {
@@ -613,7 +634,7 @@ function createDimensionCommand(spec: DimSpec): CadEngineCommand {
           dynamic: { distance: Math.hypot(point.x - state.first.x, point.y - state.first.y) },
         };
       }
-      const draft = draftFor(state, point);
+      const draft = draftFor(state, point, pickTol(ctx));
       if (!draft) {
         return { preview: null, previewEntities: null, dynamic: null };
       }
@@ -772,7 +793,7 @@ export const quickMeasureCommand: CadEngineCommand = {
       message: option.optionId,
     };
   },
-  onPoint: (point, current, _ctx, raw) => {
+  onPoint: (point, current, ctx, raw) => {
     const state = raw as unknown as MeasureState;
     const entities = state.bus.getDocument().entities;
     const report = (label: string, distance?: number, angleDeg?: number) => ({
@@ -788,7 +809,8 @@ export const quickMeasureCommand: CadEngineCommand = {
     });
 
     if (state.mode === 'radius') {
-      const radial = nearestRadialTarget(entities, point);
+      const doc = state.bus.getDocument();
+      const radial = nearestRadialTarget(entities, point, pickTol(ctx), doc);
       if (!radial) return { kind: 'reject', message: 'Select a circle or arc', prompt: current };
       return report(`R ${trimNumber(radial.radius)}  Ø ${trimNumber(radial.radius * 2)}`, radial.radius);
     }

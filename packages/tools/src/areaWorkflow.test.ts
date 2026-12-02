@@ -78,6 +78,28 @@ describe('AREA command workflow', () => {
     expect(next.activeTool).toBe('select');
   });
 
+  it('finishAreaPoints closes a 10×5 ft rectangle to 50 sq ft without mutating entities', () => {
+    const { bus } = make();
+    bus.execute(new CreateRectangleCommand({ x: 0, y: 0 }, { x: 10, y: 5 }));
+    const before = bus.getDocument().entities.length;
+    let session = setAreaToolMode(createToolSession('area'), 'points');
+    session = {
+      ...session,
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 5 },
+        { x: 0, y: 5 },
+      ],
+      mode: 'draw',
+    };
+    const next = finishAreaPoints(session, bus);
+    expect(bus.getDocument().entities.length).toBe(before);
+    expect(next.areaLastResult?.ok).toBe(true);
+    expect(next.areaLastResult?.area).toBeCloseTo(50, 8);
+    expect(next.areaLastResult?.perimeter).toBeCloseTo(30, 8);
+  });
+
   it('ESC cancellation of point preview leaves geometry untouched', () => {
     const { bus } = make();
     const count = bus.getDocument().entities.length;

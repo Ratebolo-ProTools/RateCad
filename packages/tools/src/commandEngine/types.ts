@@ -133,6 +133,12 @@ export interface CadCommandContext {
   cursor: Vec2 | null;
   angleOverrideDeg: number | null;
   selectedIds: EntityId[];
+  /**
+   * Screen-space pick aperture converted to model units (pickbox / zoom).
+   * Used for object hits during dimension selection; keep separate from
+   * geometry calculation tolerances.
+   */
+  pickToleranceWorld: number;
 }
 
 export interface CadCommandStartResult {

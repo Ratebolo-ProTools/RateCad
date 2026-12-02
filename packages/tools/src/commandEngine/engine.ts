@@ -34,6 +34,11 @@ export interface EngineHost {
   getWorldUnit(): LengthUnit;
   getSelectedIds(): EntityId[];
   getCursor(): Vec2 | null;
+  /**
+   * Optional zoom-scaled pickbox tolerance in world units for object hits
+   * (DIMRADIUS / DIMDIAMETER / linear edge pick). Geometry math tolerances stay separate.
+   */
+  getPickToleranceWorld?: () => number;
   /** Activate matching toolbar tool for UI consistency. */
   activateTool(tool: string): void;
   /** Set select tool after cancel/complete. */
@@ -75,6 +80,9 @@ export interface EngineHost {
   beginPanTool?: () => void;
 }
 
+/** Fallback when host does not supply a zoom-scaled pick aperture. */
+const DEFAULT_PICK_TOLERANCE_WORLD = 1e-4;
+
 type Running = {
   command: CadEngineCommand;
   prompt: CadPromptDefinition;
@@ -104,6 +112,11 @@ export class CadCommandEngine {
   readonly history: CadCommandHistory;
   readonly usage: CommandUsageTracker;
   private running: Running | null = null;
+  /**
+   * After a continuous command commits geometry, ignore further points until
+   * pointer-up so a single placement gesture cannot double-fire.
+   */
+  private suppressPointsUntilPointerUp = false;
   /** Last successfully completed command name (SPACE/Enter repeat). */
   private lastCompletedName: string | null = null;
   /** Handoff tool command waiting for commit or ESC → Selection Mode. */
@@ -119,12 +132,17 @@ export class CadCommandEngine {
   constructor(
     registry: CadEngineRegistry,
     private readonly bus: CommandBus,
-    private readonly host: EngineHost,
+    private host: EngineHost,
     usage?: CommandUsageTracker,
   ) {
     this.registry = registry;
     this.history = new CadCommandHistory();
     this.usage = usage ?? new CommandUsageTracker();
+  }
+
+  /** Replace host callbacks (e.g. after App remount / pick-tolerance wiring). */
+  setHost(host: EngineHost): void {
+    this.host = host;
   }
 
   isRunning(): boolean {
@@ -523,6 +541,7 @@ export class CadCommandEngine {
   }
 
   cancel(activateSelect = true): void {
+    this.suppressPointsUntilPointerUp = false;
     if (this.running) {
       // Preserve last completed when ESC ends a session that already committed geometry
       // (e.g. LINE drew segments then ESC). Do not store abandoned/no-op cancels.
@@ -547,6 +566,7 @@ export class CadCommandEngine {
   /** Pointer / snap-resolved world point while a command waits for a point/distance. */
   submitPoint(point: Vec2, modifiers?: { shiftKey?: boolean }): void {
     if (!this.running) return;
+    if (this.suppressPointsUntilPointerUp) return;
     if (this.running.prompt.inputType === 'entities') return;
     const inputType = this.running.prompt.inputType;
     // Allow click-to-pick for point and distance prompts (e.g. CIRCLE radius).
@@ -560,6 +580,11 @@ export class CadCommandEngine {
     const ctx = this.ctx(r.lastPoint);
     const result = r.command.onPoint(point, r.prompt, ctx, r.state);
     this.applyResult(result, point);
+  }
+
+  /** Clear post-commit point suppression (call from canvas pointerup). */
+  notifyPointerUp(): void {
+    this.suppressPointsUntilPointerUp = false;
   }
 
   submitText(text: string): void {
@@ -780,7 +805,11 @@ export class CadCommandEngine {
       return;
     }
     // continue
-    if (result.committed) this.rememberCompleted(r.command.name);
+    if (result.committed) {
+      this.rememberCompleted(r.command.name);
+      // One placement gesture → one commit; wait for pointer-up before next pick.
+      this.suppressPointsUntilPointerUp = true;
+    }
     r.prompt = result.prompt;
     r.message = result.message ?? null;
     if (result.status) r.status = result.status;
@@ -796,6 +825,8 @@ export class CadCommandEngine {
   }
 
   private ctx(lastPoint: Vec2 | null): CadCommandContext {
+    const pick =
+      this.host.getPickToleranceWorld?.() ?? DEFAULT_PICK_TOLERANCE_WORLD;
     return {
       units: this.host.getUnits(),
       worldUnit: this.host.getWorldUnit(),
@@ -803,6 +834,8 @@ export class CadCommandEngine {
       cursor: this.host.getCursor(),
       angleOverrideDeg: this.running?.angleOverrideDeg ?? null,
       selectedIds: this.host.getSelectedIds(),
+      pickToleranceWorld:
+        Number.isFinite(pick) && pick > 0 ? pick : DEFAULT_PICK_TOLERANCE_WORLD,
     };
   }
 

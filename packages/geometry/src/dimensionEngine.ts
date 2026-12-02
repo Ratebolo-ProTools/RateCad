@@ -10,13 +10,18 @@ import type {
   Entity,
   Vec2,
 } from '@ratecad/core';
+import { isEntitySelectable } from '@ratecad/core';
 import { angleOnArc, ccwSweep, pointOnCircle } from './arc.js';
 import { polygonArea } from './rooms.js';
 import { rectangleLocalCorners } from './blockTransform.js';
 import { offsetFromPlacement } from './transform.js';
 import { measuredAngleDeg, measuredLength } from './units.js';
 
-/** A snapped point sits on geometry. This catches that hit without a pixel pickbox. */
+/**
+ * Fallback model-space hit when no screen-space pick aperture is available
+ * (e.g. exact OSNAP on the curve). Pointer selection must pass a zoom-scaled
+ * pickbox tolerance instead of raising this geometry epsilon.
+ */
 export const OBJECT_HIT_TOLERANCE = 1e-4;
 
 export type LinearDimMode = 'smart' | 'linear' | 'aligned';
@@ -119,7 +124,8 @@ export function linearEdges(entity: Entity): LinearEdge[] {
   return [];
 }
 
-function eligible(entity: Entity): boolean {
+function eligible(entity: Entity, doc?: DrawingDocument): boolean {
+  if (doc) return isEntitySelectable(doc, entity);
   return entity.visible !== false;
 }
 
@@ -127,10 +133,11 @@ export function nearestLinearTarget(
   entities: readonly Entity[],
   point: Vec2,
   tolerance = OBJECT_HIT_TOLERANCE,
+  doc?: DrawingDocument,
 ): LinearTarget | null {
   let best: LinearTarget | null = null;
   for (const entity of entities) {
-    if (!eligible(entity)) continue;
+    if (!eligible(entity, doc)) continue;
     for (const edge of linearEdges(entity)) {
       if (Math.hypot(edge.end.x - edge.start.x, edge.end.y - edge.start.y) < 1e-12) continue;
       const hit = segmentHit(point, edge.start, edge.end);
@@ -153,10 +160,11 @@ export function nearestRadialTarget(
   entities: readonly Entity[],
   point: Vec2,
   tolerance = OBJECT_HIT_TOLERANCE,
+  doc?: DrawingDocument,
 ): RadialTarget | null {
   let best: RadialTarget | null = null;
   for (const entity of entities) {
-    if (!eligible(entity)) continue;
+    if (!eligible(entity, doc)) continue;
     if (entity.type !== 'circle' && entity.type !== 'arc') continue;
     const { center, radius } = entity.geometry;
     if (!(radius > 0)) continue;

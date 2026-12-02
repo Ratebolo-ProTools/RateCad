@@ -20,19 +20,38 @@ import { CadCommandEngine, createDefaultEngineRegistry } from '../index.js';
 import type { EngineHost } from '../engine.js';
 import type { DimensionEntity } from '@ratecad/core';
 
-function host(bus: CommandBus): EngineHost {
+function host(bus: CommandBus, pickToleranceWorld = 1e-4): EngineHost {
   return {
     getUnits: () => bus.getDocument().settings.units,
     getWorldUnit: () => bus.getDocument().settings.worldUnit,
     getSelectedIds: () => bus.getDocument().selection,
     getCursor: () => null,
+    getPickToleranceWorld: () => pickToleranceWorld,
     activateTool: () => {},
     activateSelect: () => {},
   };
 }
 
-function engineFor(bus = new CommandBus(createEmptyDocument())) {
-  return { bus, engine: new CadCommandEngine(createDefaultEngineRegistry(), bus, host(bus)) };
+function engineFor(bus = new CommandBus(createEmptyDocument()), pickToleranceWorld = 1e-4) {
+  return {
+    bus,
+    engine: new CadCommandEngine(
+      createDefaultEngineRegistry(),
+      bus,
+      host(bus, pickToleranceWorld),
+    ),
+  };
+}
+
+/** Continuous DIM suppresses points until pointer-up after each commit. */
+function placeAndRelease(
+  engine: CadCommandEngine,
+  select: { x: number; y: number },
+  location: { x: number; y: number },
+) {
+  engine.submitPoint(select);
+  engine.submitPoint(location);
+  engine.notifyPointerUp();
 }
 
 function dimensions(bus: CommandBus): DimensionEntity[] {
@@ -84,6 +103,7 @@ describe('DIM command', () => {
     const preview = engine.getUiState().previewEntities?.[0];
     expect(preview?.type).toBe('dimension');
     engine.submitPoint({ x: 6, y: 2 });
+    engine.notifyPointerUp();
     const dim = dimensions(bus)[0];
     expect(dim).toBeDefined();
     expect(preview?.type === 'dimension' && dim
@@ -106,16 +126,11 @@ describe('DIM command', () => {
     bus.execute(new CreatePolylineCommand([{ x: 0, y: -10 }, { x: 4, y: -10 }, { x: 4, y: -7 }]));
     engine.start('DIM');
 
-    engine.submitPoint({ x: 0, y: 2.5 });
-    engine.submitPoint({ x: -2, y: 2.5 });
-    engine.submitPoint({ x: 21.5, y: 2 });
-    engine.submitPoint({ x: 20.7, y: 2.6 });
-    engine.submitPoint({ x: 2500, y: 4020 });
-    engine.submitPoint({ x: 2500, y: 4100 });
-    engine.submitPoint({ x: 5000, y: 2020 });
-    engine.submitPoint({ x: 5100, y: 2020 });
-    engine.submitPoint({ x: 2, y: -10 });
-    engine.submitPoint({ x: 2, y: -8 });
+    placeAndRelease(engine, { x: 0, y: 2.5 }, { x: -2, y: 2.5 });
+    placeAndRelease(engine, { x: 21.5, y: 2 }, { x: 20.7, y: 2.6 });
+    placeAndRelease(engine, { x: 2500, y: 4020 }, { x: 2500, y: 4100 });
+    placeAndRelease(engine, { x: 5000, y: 2020 }, { x: 5100, y: 2020 });
+    placeAndRelease(engine, { x: 2, y: -10 }, { x: 2, y: -8 });
 
     const dims = dimensions(bus);
     expect(dims).toHaveLength(5);
@@ -264,6 +279,40 @@ describe('DIM command', () => {
     const detached = dimensions(bus)[0];
     expect(measured(detached!)).toBeCloseTo(10);
     expect(detached?.metadata?.modelDimension).toMatchObject({ valid: false });
+  });
+
+  it('selects a circle for DIMRADIUS using pickbox-scaled tolerance off the curve', () => {
+    const { bus, engine } = engineFor(undefined, 0.3);
+    bus.execute(new CreateCircleCommand({ x: 0, y: 0 }, 10));
+    engine.start('DRA');
+    // 0.2 world off the circumference — fails 1e-4 epsilon, hits pickbox tol.
+    engine.submitPoint({ x: 10.2, y: 0 });
+    engine.submitPoint({ x: 14, y: 2 });
+    engine.notifyPointerUp();
+    const dims = dimensions(bus);
+    expect(dims).toHaveLength(1);
+    expect(dims[0]?.geometry.kind).toBe('radius');
+    expect(measured(dims[0]!)).toBeCloseTo(10);
+  });
+
+  it('commits exactly one dimension per placement and ignores points until pointer-up', () => {
+    const { bus, engine } = engineFor();
+    bus.execute(new CreateLineCommand({ x: 0, y: 0 }, { x: 10, y: 0 }));
+    engine.start('DAL');
+    engine.submitPoint({ x: 0, y: 0 });
+    engine.submitPoint({ x: 10, y: 0 });
+    engine.submitPoint({ x: 5, y: 2 });
+    expect(dimensions(bus)).toHaveLength(1);
+    // Same gesture: further points are suppressed until pointer-up.
+    engine.submitPoint({ x: 5, y: 0 });
+    engine.submitPoint({ x: 5, y: 3 });
+    expect(dimensions(bus)).toHaveLength(1);
+    engine.notifyPointerUp();
+    // Deliberate next sequence after release.
+    engine.submitPoint({ x: 5, y: 0 });
+    engine.submitPoint({ x: 5, y: 3 });
+    expect(dimensions(bus)).toHaveLength(2);
+    expect(engine.isRunning()).toBe(true);
   });
 
   it('supports undo, redo, escape, and measurement that does not create entities', () => {
