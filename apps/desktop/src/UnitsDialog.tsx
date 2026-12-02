@@ -45,8 +45,10 @@ export function UnitsDialog({ initial, onApply, onClose }: UnitsDialogProps) {
       <div className="modal-panel units-dialog">
         <h3>Drawing Units</h3>
         <p className="dialog-hint">
-          Controls coordinate and distance display. Dimension text uses DIMSTYLE
-          (not LUNITS).
+          Controls coordinate and distance display. Dimension display follows
+          Drawing Units when Follow Drawing Units is enabled in the dimension
+          style. Otherwise, the dimension style controls the displayed units and
+          precision.
         </p>
 
         <fieldset className="dialog-fieldset">
