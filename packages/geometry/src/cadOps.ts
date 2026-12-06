@@ -18,7 +18,10 @@ import {
 } from './intersect.js';
 import { add, distance, scale, sub } from './math.js';
 import { angleOf, angleOnArc, normalizeAngle } from './arc.js';
-import { syncArcPolylineMetadata } from './arcMetadata.js';
+import {
+  syncArcPolylineMetadata,
+  syncNativeArcDrawnMetadata,
+} from './arcMetadata.js';
 import {
   cloneEntityWithNewId,
   isFiniteVec2,
@@ -797,6 +800,11 @@ export function mirrorEntity(
           endAngle: normalizeAngle(Math.atan2(start.y - c.y, start.x - c.x)),
         },
       };
+      next = syncNativeArcDrawnMetadata(next, {
+        mapPoint: map,
+        reverseOrientation: true,
+        radiusScale: 1,
+      });
       break;
     }
     case 'polyline': {
@@ -959,6 +967,11 @@ export function rotateEntity(
           endAngle: normalizeAngle(entity.geometry.endAngle + radians),
         },
       };
+      next = syncNativeArcDrawnMetadata(next, {
+        mapPoint: map,
+        angleDelta: radians,
+        radiusScale: 1,
+      });
       break;
     case 'polyline':
       next = {
@@ -1091,6 +1104,11 @@ export function scaleEntity(
           radius: entity.geometry.radius * factor,
         },
       };
+      next = syncNativeArcDrawnMetadata(next, {
+        mapPoint: map,
+        angleDelta: 0,
+        radiusScale: factor,
+      });
       break;
     case 'polyline':
       next = {

@@ -239,6 +239,145 @@ export function areaFromPoints(
   return areaFromPolygon(points, { method: 'points', warnings });
 }
 
+/**
+ * Circular segment area for unsigned sweep θ in radians:
+ * A = R² (θ − sin θ) / 2
+ */
+export function circularSegmentArea(radius: number, sweepRadians: number): number {
+  const theta = Math.abs(sweepRadians);
+  if (!(radius > 1e-12) || !(theta > 1e-15)) return 0;
+  return (radius * radius * (theta - Math.sin(theta))) / 2;
+}
+
+/** Arc length L = R × θ (θ unsigned radians). */
+export function circularArcLength(radius: number, sweepRadians: number): number {
+  return Math.abs(radius) * Math.abs(sweepRadians);
+}
+
+/** Chord length c = 2 R sin(θ / 2). */
+export function circularChordLength(radius: number, sweepRadians: number): number {
+  return 2 * Math.abs(radius) * Math.sin(Math.abs(sweepRadians) / 2);
+}
+
+/**
+ * Exact signed Green's contribution of a circular arc C + R∠[a0,a1]
+ * (half of ∮ x dy − y dx along the arc). Angles in radians.
+ */
+export function arcSignedAreaContribution(
+  center: Vec2,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+): number {
+  const a0 = startAngle;
+  let a1 = endAngle;
+  // Prefer the direct CCW integral from a0 to a1 without wrapping twice.
+  let sweep = a1 - a0;
+  while (sweep <= 0) {
+    sweep += Math.PI * 2;
+    a1 = a0 + sweep;
+  }
+  while (sweep > Math.PI * 2) {
+    sweep -= Math.PI * 2;
+    a1 = a0 + sweep;
+  }
+  const R = radius;
+  const integral =
+    R * R * sweep +
+    R *
+      (center.x * (Math.sin(a1) - Math.sin(a0)) -
+        center.y * (Math.cos(a1) - Math.cos(a0)));
+  return integral / 2;
+}
+
+/**
+ * Closed region formed by a CCW-stored arc and a closing polyline path
+ * from the arc end back to the arc start (path may be a single chord).
+ */
+export function areaFromArcClosedByPath(
+  center: Vec2,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  closingPath: Vec2[],
+  sourceObjectIds: EntityId[] = [],
+): AreaComputation {
+  if (!(radius > 1e-12)) {
+    return { ok: false, reason: 'Invalid arc radius', code: 'degenerate' };
+  }
+  const start = {
+    x: center.x + radius * Math.cos(startAngle),
+    y: center.y + radius * Math.sin(startAngle),
+  };
+  const end = {
+    x: center.x + radius * Math.cos(endAngle),
+    y: center.y + radius * Math.sin(endAngle),
+  };
+  let sweep = ((endAngle - startAngle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+  if (sweep === 0) sweep = Math.PI * 2;
+  if (!(sweep > 1e-12) || sweep >= Math.PI * 2 - 1e-9) {
+    return {
+      ok: false,
+      reason: 'Open arc is not a closed area; use CIRCLE for a full circle',
+      code: 'open',
+    };
+  }
+  if (closingPath.length < 2) {
+    return {
+      ok: false,
+      reason: 'Arc needs a closing path between its endpoints',
+      code: 'open',
+    };
+  }
+
+  // Signed area = arc (start→end) + straight segments along closingPath (end→…→start)
+  let signed = arcSignedAreaContribution(center, radius, startAngle, endAngle);
+  for (let i = 0; i < closingPath.length - 1; i += 1) {
+    const a = closingPath[i]!;
+    const b = closingPath[i + 1]!;
+    signed += (a.x * b.y - b.x * a.y) / 2;
+  }
+  const area = Math.abs(signed);
+  if (!(area > 1e-12)) {
+    return { ok: false, reason: 'Degenerate arc boundary — area is zero', code: 'degenerate' };
+  }
+
+  const arcLen = circularArcLength(radius, sweep);
+  let pathLen = 0;
+  for (let i = 0; i < closingPath.length - 1; i += 1) {
+    pathLen += distance(closingPath[i]!, closingPath[i + 1]!);
+  }
+  const perimeter = arcLen + pathLen;
+
+  // Display outline: densify arc then append closing path (skip duplicate end)
+  const steps = Math.max(16, Math.ceil((sweep / (Math.PI * 2)) * 64));
+  const outer: Vec2[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = startAngle + (sweep * i) / steps;
+    outer.push({
+      x: center.x + radius * Math.cos(t),
+      y: center.y + radius * Math.sin(t),
+    });
+  }
+  for (let i = 1; i < closingPath.length; i += 1) {
+    outer.push({ ...closingPath[i]! });
+  }
+
+  return {
+    ok: true,
+    area,
+    perimeter,
+    outer,
+    holes: [],
+    outerArea: area,
+    holesArea: 0,
+    calculationMethod: 'boundary',
+    sourceObjectIds,
+    warnings: [],
+    perimeterKind: 'boundary-sum',
+  };
+}
+
 export function areaFromCircle(
   center: Vec2,
   radius: number,
@@ -399,6 +538,13 @@ export function areaFromEntity(
         method: 'room',
         sourceObjectIds: [entity.id],
       });
+    case 'arc':
+      return {
+        ok: false,
+        reason:
+          'An open arc is not a closed area. Close it with a chord or use AREA Pick Inside on a closed curved boundary.',
+        code: 'open',
+      };
     case 'line':
     case 'wall':
     case 'dimension':

@@ -12,6 +12,31 @@ export {
   pointOnCircle,
 } from './arc.js';
 
+export type {
+  ArcConstructionMode,
+  ArcSolveErr,
+  ArcSolveOk,
+  ArcSolveResult,
+} from './arcSolver.js';
+export {
+  ARC_COLLINEAR_TOL,
+  ARC_MATH_TOL,
+  midOnCcwSweep,
+  packArcGeometry,
+  solveCenterStartAngle,
+  solveCenterStartChord,
+  solveCenterStartEnd,
+  solveContinueArc,
+  solveStartCenterAngle,
+  solveStartCenterChord,
+  solveStartCenterEnd,
+  solveStartEndAngle,
+  solveStartEndDirection,
+  solveStartEndRadius,
+  solveThreePointArc,
+  sweepDegrees,
+} from './arcSolver.js';
+
 export type { AABB, Vec2 } from './math.js';
 export {
   aabbFromPoints,
@@ -87,14 +112,22 @@ export {
   threePointAngle,
 } from './dimensionEngine.js';
 
-export type { ArcPolylineMeta, ArcMetaMapOptions } from './arcMetadata.js';
+export type {
+  ArcPolylineMeta,
+  ArcMetaMapOptions,
+  NativeArcDrawnMeta,
+} from './arcMetadata.js';
 export {
   arcMetaConsistentWithVertices,
   arcMetaTolerance,
+  nativeArcDrawnConsistent,
   normalizeAngleRad,
   readArcPolylineMeta,
+  readNativeArcDrawn,
   stripArcPolylineMeta,
+  stripNativeArcDrawn,
   syncArcPolylineMetadata,
+  syncNativeArcDrawnMetadata,
 } from './arcMetadata.js';
 
 export {
@@ -323,6 +356,8 @@ export type {
 } from './areaEngine.js';
 export {
   addAreaEntry,
+  arcSignedAreaContribution,
+  areaFromArcClosedByPath,
   areaFromCircle,
   areaFromEntity,
   areaFromOrientedRectangle,
@@ -330,6 +365,9 @@ export {
   areaFromPolygon,
   areaFromPolyline,
   areaFromRectangle,
+  circularArcLength,
+  circularChordLength,
+  circularSegmentArea,
   createAreaSession,
   formatAreaResult,
   formatAreaSessionReport,
@@ -350,6 +388,7 @@ export {
   collectBoundarySegments,
   defaultBoundaryTolerance,
   detectSegmentLoops,
+  findArcClosedBoundariesAtPoint,
   findBoundaryAtPoint,
   splitSegmentsAtIntersections,
 } from './boundaryEngine.js';

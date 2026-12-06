@@ -67,6 +67,21 @@ export interface EngineHost {
     rotation: number;
     attachment: 'TL';
   }) => void;
+  /** Pending ARC ribbon construction mode (consumed once at bootstrap). */
+  getPendingArcMode?: () =>
+    | import('@ratecad/geometry').ArcConstructionMode
+    | null;
+  /** Last eligible ARC/LINE continuation tip for ARC Continue. */
+  getLastArcContinuation?: () => {
+    origin: import('@ratecad/core').Vec2;
+    tangent: import('@ratecad/core').Vec2;
+  } | null;
+  setLastArcContinuation?: (
+    next: {
+      origin: import('@ratecad/core').Vec2;
+      tangent: import('@ratecad/core').Vec2;
+    } | null,
+  ) => void;
   /** ZOOM Extents — fit visible geometry (Phase P1). */
   zoomExtents?: () => { ok: boolean; message: string };
   /** ZOOM Window — frame two corners (Phase P1). */
@@ -563,10 +578,18 @@ export class CadCommandEngine {
     if (activateSelect) this.host.activateSelect();
   }
 
-  /** Pointer / snap-resolved world point while a command waits for a point/distance. */
-  submitPoint(point: Vec2, modifiers?: { shiftKey?: boolean }): void {
+  /**
+   * Pointer / snap-resolved world point while a command waits for a point/distance.
+   * Keyboard/text entry must pass `fromText: true` so post-commit pointer
+   * suppression (ARC continuous create, etc.) does not block typed coordinates.
+   */
+  submitPoint(
+    point: Vec2,
+    modifiers?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
+    opts?: { fromText?: boolean },
+  ): void {
     if (!this.running) return;
-    if (this.suppressPointsUntilPointerUp) return;
+    if (this.suppressPointsUntilPointerUp && !opts?.fromText) return;
     if (this.running.prompt.inputType === 'entities') return;
     const inputType = this.running.prompt.inputType;
     // Allow click-to-pick for point and distance prompts (e.g. CIRCLE radius).
@@ -577,6 +600,12 @@ export class CadCommandEngine {
     } else {
       delete r.state.shiftKey;
     }
+    // Ctrl (or Meta) = clockwise preference for applicable ARC methods.
+    if (modifiers?.ctrlKey || modifiers?.metaKey) {
+      r.state.ctrlKey = true;
+    } else {
+      delete r.state.ctrlKey;
+    }
     const ctx = this.ctx(r.lastPoint);
     const result = r.command.onPoint(point, r.prompt, ctx, r.state);
     this.applyResult(result, point);
@@ -585,6 +614,46 @@ export class CadCommandEngine {
   /** Clear post-commit point suppression (call from canvas pointerup). */
   notifyPointerUp(): void {
     this.suppressPointsUntilPointerUp = false;
+  }
+
+  /**
+   * Sticky CW/CCW for ARC (mobile / accessible direction control).
+   * true = clockwise, false = counterclockwise, null = clear sticky (follow Ctrl).
+   */
+  setArcPreferCw(cw: boolean | null): void {
+    if (!this.running || this.running.command.id !== 'arc') return;
+    if (cw === null) {
+      delete this.running.state.preferCwSticky;
+    } else {
+      this.running.state.preferCwSticky = cw;
+    }
+    // Refresh live preview with the new direction preference.
+    const cursor = this.host.getCursor();
+    if (cursor && this.running.command.onMove) {
+      const update = this.running.command.onMove(
+        cursor,
+        this.running.prompt,
+        this.ctx(this.running.lastPoint),
+        this.running.state,
+      );
+      if (update.preview !== undefined) this.running.preview = update.preview;
+      if (update.previewEntities !== undefined) {
+        this.running.previewEntities = update.previewEntities;
+      }
+      if (update.dynamic !== undefined) this.running.dynamic = update.dynamic;
+      if (update.status) this.running.status = update.status;
+    }
+  }
+
+  getArcPreferCw(): boolean | null {
+    if (!this.running || this.running.command.id !== 'arc') return null;
+    const v = this.running.state.preferCwSticky;
+    return typeof v === 'boolean' ? v : null;
+  }
+
+  /** True while ARC is the active engine command. */
+  isArcCommandRunning(): boolean {
+    return this.running?.command.id === 'arc';
   }
 
   submitText(text: string): void {
@@ -650,11 +719,11 @@ export class CadCommandEngine {
           r.message = 'Cannot resolve direct distance (need cursor direction)';
           return;
         }
-        this.submitPoint(pt);
+        this.submitPoint(pt, undefined, { fromText: true });
         return;
       }
       if (isPointResult(parsed)) {
-        this.submitPoint(parsed.point);
+        this.submitPoint(parsed.point, undefined, { fromText: true });
         return;
       }
       // Option keywords on point prompts (e.g. Length/Width/Undo)
@@ -676,7 +745,7 @@ export class CadCommandEngine {
 
   onPointerMove(
     point: Vec2,
-    modifiers?: { shiftKey?: boolean },
+    modifiers?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
   ): void {
     const onMove = this.running?.command.onMove;
     if (!this.running || !onMove) return;
@@ -684,11 +753,16 @@ export class CadCommandEngine {
     if (r.prompt.inputType !== 'point' && r.prompt.inputType !== 'distance') {
       return;
     }
-    // Mirror submitPoint: expose Shift to onMove for TRIM↔EXTEND hover preview.
+    // Mirror submitPoint: expose Shift/Ctrl to onMove (TRIM↔EXTEND, ARC CW).
     if (modifiers?.shiftKey) {
       r.state.shiftKey = true;
     } else {
       delete r.state.shiftKey;
+    }
+    if (modifiers?.ctrlKey || modifiers?.metaKey) {
+      r.state.ctrlKey = true;
+    } else {
+      delete r.state.ctrlKey;
     }
     const update = onMove(
       point,

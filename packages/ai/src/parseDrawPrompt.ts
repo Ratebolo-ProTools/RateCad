@@ -7,7 +7,7 @@ export type ParseDrawResult =
   | { ok: false; error: string };
 
 const SUPPORTED =
-  'Try one entity: "Draw a line from 0,0 to 12 ft,0", "Draw a 12 ft by 10 ft rectangle at 0,0", "Draw a circle of radius 5 ft at 10 ft,10 ft", or "Draw a polyline through 0,0; 10 ft,0; 10 ft,8 ft; close".';
+  'Try one entity: "Draw a line from 0,0 to 12 ft,0", "Draw a 12 ft by 10 ft rectangle at 0,0", "Draw a circle of radius 5 ft at 10 ft,10 ft", "Draw a polyline through 0,0; 10 ft,0; 10 ft,8 ft; close", or "Draw an arc through 0,0, 5,5 and 10,0".';
 
 /**
  * Deterministic prompt parser. Reads the sentence and returns a DrawingIntent.
@@ -51,6 +51,9 @@ export function parseDrawPrompt(
   }
   if (/^(?:closed\s+)?polyline\b/.test(rest)) {
     return finish(parsePolyline(rest, worldUnit, displayUnit), layerName);
+  }
+  if (/\barc\b|semicircle/.test(rest)) {
+    return finish(parseArc(rest, worldUnit, displayUnit), layerName);
   }
 
   return {
@@ -120,6 +123,35 @@ function parseComponent(
   const parsed = parseLength(text, worldUnit, displayUnit);
   if (!parsed || !Number.isFinite(parsed.worldValue)) return null;
   return parsed.worldValue;
+}
+
+/** Split a free-form point list such as "0,0, 5,5 and 10,0" into Vec2 values. */
+function parsePointList(
+  raw: string,
+  worldUnit: LengthUnit,
+  displayUnit: LengthUnit,
+): Vec2[] {
+  let text = raw
+    .replace(/\band\b/gi, ',')
+    .replace(/;/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return [];
+  // Allow space-separated pairs: "0,0 5,5 10,0" → "0,0,5,5,10,0"
+  text = text.replace(/([^\s,]+,[^\s,]+)\s+(?=[^\s,]+,)/g, '$1,');
+  // Tokenize on commas, then reassemble pairs of components into points.
+  const parts = text
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const points: Vec2[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const point = parsePoint(`${parts[i]},${parts[i + 1]}`, worldUnit, displayUnit);
+    if (!point) return [];
+    points.push(point);
+  }
+  if (parts.length % 2 !== 0) return [];
+  return points;
 }
 
 function parsePoint(
@@ -375,5 +407,196 @@ function parsePolyline(
       assumptions: [],
       intent: { kind: 'polyline', vertices, closed, layerName: null },
     },
+  };
+}
+
+function parseArc(
+  rest: string,
+  worldUnit: LengthUnit,
+  displayUnit: LengthUnit,
+): ParseDrawResult {
+  const assumptions: string[] = [];
+  const clockwise = /\bclockwise\b/.test(rest);
+  const ccw = !clockwise;
+
+  // Three-point: through A, B and C (points may contain commas)
+  const threeBody = rest.match(/(?:arc|semicircle)\s+through\s+(.+)$/);
+  if (threeBody) {
+    const points = parsePointList(threeBody[1]!, worldUnit, displayUnit);
+    if (points.length !== 3) {
+      return {
+        ok: false,
+        error:
+          'A three-point arc needs exactly three points. Example: "Draw an arc through 0,0, 5,5 and 10,0".',
+      };
+    }
+    return {
+      ok: true,
+      parsed: {
+        assumptions,
+        intent: {
+          kind: 'arc',
+          mode: '3point',
+          start: points[0]!,
+          mid: points[1]!,
+          end: points[2]!,
+          ccw,
+          layerName: null,
+        },
+      },
+    };
+  }
+
+  // Semicircle with radius at/starting at
+  const semi = rest.match(
+    /semicircle(?:\s+with)?\s+radius\s+(.+?)(?:\s+(?:at|starting\s+at|from)\s+(.+))?$/,
+  );
+  if (semi || /\bsemicircle\b/.test(rest)) {
+    const radiusRaw =
+      semi?.[1] ??
+      rest.match(/radius\s+(?:of\s+)?(.+?)(?:\s+(?:at|starting|from)\s+|$)/)?.[1];
+    const atRaw =
+      semi?.[2] ??
+      rest.match(/(?:at|starting\s+at|from)\s+(.+)$/)?.[1];
+    const radius = radiusRaw
+      ? parseComponent(radiusRaw, worldUnit, displayUnit)
+      : null;
+    if (radius == null || !(radius > 0)) {
+      return {
+        ok: false,
+        error:
+          'A semicircle needs a radius. Example: "Draw a semicircle with radius 5 feet at 0,0".',
+      };
+    }
+    let start: Vec2 = { x: 0, y: 0 };
+    if (atRaw) {
+      const parsed = parsePoint(atRaw, worldUnit, displayUnit);
+      if (!parsed) {
+        return { ok: false, error: 'Could not read the semicircle start point.' };
+      }
+      start = parsed;
+    } else {
+      assumptions.push('Start was omitted; using (0,0).');
+    }
+    const center = { x: start.x + radius, y: start.y };
+    return {
+      ok: true,
+      parsed: {
+        assumptions,
+        intent: {
+          kind: 'arc',
+          mode: 'sca',
+          start,
+          center,
+          angleDeg: clockwise ? -180 : 180,
+          ccw,
+          layerName: null,
+        },
+      },
+    };
+  }
+
+  // Angle + radius + start
+  const angled = rest.match(
+    /(?:clockwise\s+)?(?:arc\s+of\s+|)?(\d+(?:\.\d+)?)\s*-?\s*degree(?:s)?\s+arc(?:\s+with\s+(?:a\s+)?radius\s+(?:of\s+)?(.+?))?(?:\s+starting\s+at\s+(.+))?$/,
+  );
+  const angledAlt = rest.match(
+    /(?:an?\s+)?(\d+(?:\.\d+)?)\s*-?\s*degree(?:s)?\s+arc\s+with\s+(?:a\s+)?radius\s+(?:of\s+)?(.+?)(?:\s+starting\s+at\s+(.+))?$/,
+  );
+  const angMatch = angledAlt ?? angled;
+  if (angMatch) {
+    const deg = Number(angMatch[1]);
+    const radius = angMatch[2]
+      ? parseComponent(angMatch[2], worldUnit, displayUnit)
+      : null;
+    if (!Number.isFinite(deg) || deg === 0) {
+      return { ok: false, error: 'Included angle must be a non-zero number of degrees.' };
+    }
+    if (radius == null || !(radius > 0)) {
+      return {
+        ok: false,
+        error:
+          'Specify the radius and start point. Example: "Draw a 90-degree arc with a radius of 2 meters starting at 0,0".',
+      };
+    }
+    let start: Vec2 | null = null;
+    if (angMatch[3]) {
+      start = parsePoint(angMatch[3], worldUnit, displayUnit);
+      if (!start) {
+        return { ok: false, error: 'Could not read the arc start point.' };
+      }
+    } else {
+      return {
+        ok: false,
+        error: 'Start point is required. Missing geometry was not invented.',
+      };
+    }
+    const signed = clockwise ? -Math.abs(deg) : Math.abs(deg);
+    const center = { x: start.x - radius, y: start.y };
+    assumptions.push(
+      'Center was placed so the start lies on +X relative to the center.',
+    );
+    return {
+      ok: true,
+      parsed: {
+        assumptions,
+        intent: {
+          kind: 'arc',
+          mode: 'sca',
+          start,
+          center,
+          angleDeg: signed,
+          ccw: signed > 0,
+          layerName: null,
+        },
+      },
+    };
+  }
+
+  // Start/end/radius
+  const ser = rest.match(
+    /arc\s+from\s+(.+?)\s+to\s+(.+?)\s+with\s+(?:a\s+)?radius\s+(?:of\s+)?(.+)$/,
+  );
+  if (ser) {
+    const start = parsePoint(ser[1]!, worldUnit, displayUnit);
+    const end = parsePoint(ser[2]!, worldUnit, displayUnit);
+    const radius = parseComponent(ser[3]!, worldUnit, displayUnit);
+    if (!start || !end || radius == null) {
+      return {
+        ok: false,
+        error:
+          'Could not read start, end, and radius. Example: "Draw an arc from 0,0 to 6,0 with a radius of 5".',
+      };
+    }
+    return {
+      ok: true,
+      parsed: {
+        assumptions,
+        intent: {
+          kind: 'arc',
+          mode: 'ser',
+          start,
+          end,
+          radius: clockwise ? -Math.abs(radius) : radius,
+          ccw: !clockwise,
+          layerName: null,
+        },
+      },
+    };
+  }
+
+  // Continue — requires interactive endpoint; do not invent
+  if (/\bcontinue\b/.test(rest)) {
+    return {
+      ok: false,
+      error:
+        'Tangent continuation needs the previous terminal and a new endpoint. Use the ARC Continue command and specify the endpoint.',
+    };
+  }
+
+  return {
+    ok: false,
+    error:
+      'Could not parse that arc. Examples: "Draw an arc through 0,0, 5,5 and 10,0", "Draw a semicircle with radius 5 feet at 0,0", "Draw an arc from 0,0 to 6,0 with a radius of 5".',
   };
 }

@@ -15,10 +15,12 @@ import type {
 import { distance } from './math.js';
 import { intersectSegments } from './intersect.js';
 import {
+  areaFromArcClosedByPath,
   areaFromCircle,
   areaFromPolygon,
   type AreaComputation,
 } from './areaEngine.js';
+import { ccwSweep, pointOnCircle } from './arc.js';
 import {
   findLoopAtPoint,
   joinToleranceForWalls,
@@ -112,6 +114,124 @@ export function collectBoundarySegments(
     }
   }
   return out;
+}
+
+/**
+ * BFS: shortest straight-segment chain from `from` to `to` (inclusive endpoints).
+ * Skips segments whose sole source is `excludeSourceId` (the arc itself).
+ */
+function findClosingPath(
+  segments: BoundarySegment[],
+  from: Vec2,
+  to: Vec2,
+  tol: number,
+  excludeSourceId?: EntityId,
+): { path: Vec2[]; sourceIds: EntityId[] } | null {
+  type Node = { idx: number; point: Vec2 };
+  const nodes: Node[] = [];
+  const indexOf = (p: Vec2): number => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (nearlyEqual(nodes[i]!.point, p, tol)) return i;
+    }
+    nodes.push({ idx: nodes.length, point: { ...p } });
+    return nodes.length - 1;
+  };
+  const adj = new Map<number, { to: number; sourceIds: EntityId[] }[]>();
+  const addEdge = (a: number, b: number, sourceIds: EntityId[]) => {
+    const list = adj.get(a) ?? [];
+    list.push({ to: b, sourceIds });
+    adj.set(a, list);
+  };
+
+  for (const s of segments) {
+    if (
+      excludeSourceId &&
+      s.sourceIds.length === 1 &&
+      s.sourceIds[0] === excludeSourceId
+    ) {
+      continue;
+    }
+    if (excludeSourceId && s.sourceIds.includes(excludeSourceId) && s.sourceIds.length === 1) {
+      continue;
+    }
+    const ai = indexOf(s.a);
+    const bi = indexOf(s.b);
+    if (ai === bi) continue;
+    addEdge(ai, bi, s.sourceIds);
+    addEdge(bi, ai, s.sourceIds);
+  }
+
+  const startIdx = indexOf(from);
+  const endIdx = indexOf(to);
+  if (startIdx === endIdx) return null;
+
+  const queue: number[] = [startIdx];
+  const prev = new Map<number, { from: number; sourceIds: EntityId[] }>();
+  prev.set(startIdx, { from: -1, sourceIds: [] });
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cur === endIdx) break;
+    for (const edge of adj.get(cur) ?? []) {
+      if (prev.has(edge.to)) continue;
+      prev.set(edge.to, { from: cur, sourceIds: edge.sourceIds });
+      queue.push(edge.to);
+    }
+  }
+  if (!prev.has(endIdx)) return null;
+
+  const idxs: number[] = [];
+  const sourceIds: EntityId[] = [];
+  let walk = endIdx;
+  while (walk !== -1) {
+    idxs.push(walk);
+    const step = prev.get(walk);
+    if (!step) break;
+    for (const id of step.sourceIds) {
+      if (!sourceIds.includes(id)) sourceIds.push(id);
+    }
+    walk = step.from;
+  }
+  idxs.reverse();
+  if (idxs[0] !== startIdx || idxs[idxs.length - 1] !== endIdx) return null;
+  return {
+    path: idxs.map((i) => ({ ...nodes[i]!.point })),
+    sourceIds,
+  };
+}
+
+/** Closed regions formed by an arc plus a straight closing path between its ends. */
+export function findArcClosedBoundariesAtPoint(
+  entities: Entity[],
+  point: Vec2,
+  tol: number = DEFAULT_TOL,
+): AreaComputation[] {
+  const hits: AreaComputation[] = [];
+  const straight = collectBoundarySegments(
+    entities.filter((e) => e.type !== 'arc'),
+  );
+  for (const e of entities) {
+    if (e.type !== 'arc' || !e.visible || e.locked) continue;
+    const { center, radius, startAngle, endAngle } = e.geometry;
+    const sweep = ccwSweep(startAngle, endAngle);
+    if (!(sweep > 1e-12) || sweep >= Math.PI * 2 - 1e-9) continue;
+    const start = pointOnCircle(center, radius, startAngle);
+    const end = pointOnCircle(center, radius, endAngle);
+    const closing = findClosingPath(straight, end, start, tol, e.id);
+    if (!closing || closing.path.length < 2) continue;
+    const result = areaFromArcClosedByPath(
+      center,
+      radius,
+      startAngle,
+      endAngle,
+      closing.path,
+      [e.id, ...closing.sourceIds],
+    );
+    if (!result.ok) continue;
+    if (!pointInPolygon(point, result.outer)) continue;
+    hits.push(result);
+  }
+  hits.sort((a, b) => (a.ok && b.ok ? a.area - b.area : 0));
+  return hits;
 }
 
 /** Split segments at proper intersections so crossing lines form nodes. */
@@ -409,6 +529,16 @@ export function findBoundaryAtPoint(
     if (d <= e.geometry.radius + 1e-9) {
       circleHits.push(areaFromCircle(e.geometry.center, e.geometry.radius, e.id));
     }
+  }
+
+  // 1b) Arc + closing straight path (exact circular-segment geometry)
+  const arcHits = findArcClosedBoundariesAtPoint(
+    entities,
+    point,
+    options.tolerance ?? DEFAULT_TOL,
+  );
+  if (arcHits.length) {
+    return arcHits[0]!;
   }
 
   // 2) Existing room entities

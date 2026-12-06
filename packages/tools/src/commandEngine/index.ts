@@ -1,5 +1,6 @@
 import { CadEngineRegistry } from './registry.js';
 import { areaCommand } from './commands/area.js';
+import { arcCommand } from './commands/arc.js';
 import { circleCommand } from './commands/circle.js';
 import { eraseCommand } from './commands/erase.js';
 import { lineCommand } from './commands/line.js';
@@ -84,6 +85,7 @@ export function createDefaultEngineRegistry(): CadEngineRegistry {
       keywords: ['rectangle', 'rect', 'box', 'square'],
     },
     circleCommand,
+    arcCommand,
     moveCommand,
     copyCommand,
     areaCommand,

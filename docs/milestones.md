@@ -1,5 +1,25 @@
 # Milestones
 
+## Stage 4 — Professional ARC (approved checkpoint)
+
+Eleven AutoCAD-style ARC construction methods, shared deterministic
+`arcSolver`, ribbon dropdown, `ARC`/`A` keyboard entry, CW/CCW (including
+mobile direction control), tangent continuation, `arcDrawn` metadata sync,
+properties, radial dimensions, curved AREA/boundary, and AI ARC prompts.
+
+### Remaining backlog (not resolved in Stage 4)
+
+1. ARC OFFSET is not supported.
+2. Full ARC snap and zoom-dependent selection browser matrix remains incomplete.
+3. Open POLYLINE Continue Arc has not been browser-tested.
+4. Full ROTATE/SCALE/MIRROR and Continue Arc browser verification remains incomplete.
+5. Exhaustive ARC TRIM/EXTEND/FILLET geometry browser verification remains incomplete.
+6. TRIM/EXTEND dimension associativity has not been browser-tested.
+7. Full Open-dialog UI reopen has not been tested (serialization roundtrip passed).
+8. ARC geometry properties remain read-only.
+9. Full dimension unit and arc-direction combination matrix remains incomplete.
+10. STRETCH remains disabled and unimplemented.
+
 ## Milestone 7 (current) — Rooms & Spaces Foundation
 
 Semantic RoomEntity bounded by WallEntity loops.

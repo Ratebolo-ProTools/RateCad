@@ -15,6 +15,7 @@ export {
   type InsertBlockInput,
 } from './blockCommands.js';
 export {
+  CreateArcCommand,
   CreateCircleCommand,
   CreateLineCommand,
   CreatePolylineCommand,

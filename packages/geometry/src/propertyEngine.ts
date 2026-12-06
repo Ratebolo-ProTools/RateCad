@@ -417,10 +417,12 @@ const ARC_GEOMETRY: PropertyDescriptor[] = [
   { key: 'centerX', label: 'Center X', category: 'geometry', dataType: 'length', editable: false },
   { key: 'centerY', label: 'Center Y', category: 'geometry', dataType: 'length', editable: false },
   { key: 'radius', label: 'Radius', category: 'geometry', dataType: 'length', editable: false },
+  { key: 'diameter', label: 'Diameter', category: 'geometry', dataType: 'length', editable: false },
   { key: 'startAngle', label: 'Start Angle', category: 'geometry', dataType: 'angle', editable: false },
   { key: 'endAngle', label: 'End Angle', category: 'geometry', dataType: 'angle', editable: false },
   { key: 'includedAngle', label: 'Included Angle', category: 'geometry', dataType: 'angle', editable: false },
   { key: 'arcLength', label: 'Arc Length', category: 'geometry', dataType: 'length', editable: false },
+  { key: 'chordLength', label: 'Chord Length', category: 'geometry', dataType: 'length', editable: false },
 ];
 
 const GEOMETRY_REGISTRY: Record<string, PropertyDescriptor[]> = {
@@ -530,6 +532,39 @@ export function getGeometryPropertyValue(
         return 2 * Math.PI * radius;
       case 'area':
         return Math.PI * radius * radius;
+    }
+  }
+  if (entity.type === 'arc') {
+    const { center, radius, startAngle, endAngle } = entity.geometry;
+    const included =
+      (endAngle - startAngle + Math.PI * 3) % (Math.PI * 2);
+    const start = {
+      x: center.x + radius * Math.cos(startAngle),
+      y: center.y + radius * Math.sin(startAngle),
+    };
+    const end = {
+      x: center.x + radius * Math.cos(endAngle),
+      y: center.y + radius * Math.sin(endAngle),
+    };
+    switch (key) {
+      case 'centerX':
+        return center.x;
+      case 'centerY':
+        return center.y;
+      case 'radius':
+        return radius;
+      case 'diameter':
+        return radius * 2;
+      case 'startAngle':
+        return (startAngle * 180) / Math.PI;
+      case 'endAngle':
+        return (endAngle * 180) / Math.PI;
+      case 'includedAngle':
+        return (included * 180) / Math.PI;
+      case 'arcLength':
+        return radius * included;
+      case 'chordLength':
+        return Math.hypot(end.x - start.x, end.y - start.y);
     }
   }
   if (entity.type === 'polyline') {

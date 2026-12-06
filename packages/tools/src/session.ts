@@ -15,6 +15,7 @@ export type ToolId =
   | 'line'
   | 'rectangle'
   | 'circle'
+  | 'arc'
   | 'polyline'
   | 'pan'
   | 'move'
@@ -146,6 +147,8 @@ export function toolStatus(tool: ToolId, dimKind: DimensionKind = 'aligned'): st
       return 'Rectangle: specify first corner';
     case 'circle':
       return 'Circle: specify center';
+    case 'arc':
+      return 'ARC: Specify start point of arc or [Center]';
     case 'polyline':
       return 'Polyline: specify first point';
     case 'pan':

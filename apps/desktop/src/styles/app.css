@@ -801,6 +801,16 @@
   color: #d7e8ff;
 }
 
+/* Touch-friendly ARC CW/CCW control (mobile / coarse pointer). */
+@media (pointer: coarse), (max-width: 900px) {
+  .status-toggle[data-testid='status-arc-direction'] {
+    min-width: 52px;
+    height: 32px;
+    font-size: 12px;
+    padding: 0 12px;
+  }
+}
+
 .status-right {
   display: flex;
   gap: 14px;

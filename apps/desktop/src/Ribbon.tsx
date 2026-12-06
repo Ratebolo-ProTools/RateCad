@@ -105,6 +105,21 @@ export type RibbonProps = {
   onRedo: () => void;
   onDeleteSelection: () => void;
   onActivateTool: (tool: ToolId, dimKind?: DimensionKind) => void;
+  /** ARC construction mode from the Draw → Arc flyout. */
+  onActivateArcMode?: (
+    mode:
+      | '3point'
+      | 'sce'
+      | 'sca'
+      | 'scl'
+      | 'sea'
+      | 'sed'
+      | 'ser'
+      | 'cse'
+      | 'csa'
+      | 'csl'
+      | 'continue',
+  ) => void;
   onRunCommand: (alias: string) => void;
   onOpenUnits: () => void;
   onOpenDimStyle: () => void;
@@ -588,6 +603,7 @@ export function Ribbon(props: RibbonProps) {
   const [dimOpen, setDimOpen] = useState(false);
   const [annotateDimOpen, setAnnotateDimOpen] = useState(false);
   const [circleOpen, setCircleOpen] = useState(false);
+  const [arcOpen, setArcOpen] = useState(false);
   const [measureOpen, setMeasureOpen] = useState(false);
   const layerSelectId = useId();
   const manageLayerSelectId = useId();
@@ -882,21 +898,61 @@ export function Ribbon(props: RibbonProps) {
                     >
                       {Icons.circle} Circle (C)
                     </button>
-                    <button type="button" disabled title="Arc — not yet implemented">
-                      {Icons.arc} Arc (not implemented)
-                    </button>
                   </Flyout>
-                  <button
-                    type="button"
-                    className="ribbon-large"
-                    disabled
-                    title="Arc — not yet implemented"
+                  <Flyout
+                    open={arcOpen}
+                    onOpenChange={setArcOpen}
+                    trigger={
+                      <button
+                        type="button"
+                        className={`ribbon-large${isActive('arc') ? ' active' : ''}`}
+                        data-testid="tool-arc"
+                        title={tip('Arc 3-Point', ['A', 'ARC'])}
+                        onClick={() =>
+                          props.onActivateArcMode
+                            ? props.onActivateArcMode('3point')
+                            : props.onActivateTool('arc')
+                        }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setArcOpen((v) => !v);
+                        }}
+                      >
+                        {Icons.arc}
+                        <span>
+                          Arc <span className="caret">▾</span>
+                        </span>
+                      </button>
+                    }
                   >
-                    {Icons.arc}
-                    <span>
-                      Arc <span className="caret">▾</span>
-                    </span>
-                  </button>
+                    {(
+                      [
+                        ['3point', '3-Point'],
+                        ['sce', 'Start, Center, End'],
+                        ['sca', 'Start, Center, Angle'],
+                        ['scl', 'Start, Center, Length'],
+                        ['sea', 'Start, End, Angle'],
+                        ['sed', 'Start, End, Direction'],
+                        ['ser', 'Start, End, Radius'],
+                        ['cse', 'Center, Start, End'],
+                        ['csa', 'Center, Start, Angle'],
+                        ['csl', 'Center, Start, Length'],
+                        ['continue', 'Continue'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        title={label}
+                        onClick={() => {
+                          props.onActivateArcMode?.(mode);
+                          setArcOpen(false);
+                        }}
+                      >
+                        {Icons.arc} {label}
+                      </button>
+                    ))}
+                  </Flyout>
                 </div>
                 <div className="ribbon-stack">
                   <button

@@ -854,6 +854,13 @@ export function App() {
   const propertiesExpanded = draftingPrefs.propertiesSidebarExpanded;
   const sidebarScrollRef = useRef<SidebarSection | null>(null);
   const pickboxPxRef = useRef(pickboxHalfPx(draftingPrefs.pickboxSize));
+  const pendingArcModeRef = useRef<
+    import('@ratecad/geometry').ArcConstructionMode | null
+  >(null);
+  const arcContinuationRef = useRef<{
+    origin: { x: number; y: number };
+    tangent: { x: number; y: number };
+  } | null>(null);
   useEffect(() => {
     pickboxPxRef.current = pickboxHalfPx(draftingPrefs.pickboxSize);
   }, [draftingPrefs.pickboxSize]);
@@ -935,6 +942,8 @@ export function App() {
   const [rectLengthText, setRectLengthText] = useState('');
   const [rectWidthText, setRectWidthText] = useState('');
   const [engineUi, setEngineUi] = useState<CadCommandUiState | null>(null);
+  /** Sticky ARC direction: true=CW, false=CCW, null=follow Ctrl/default. */
+  const [arcPreferCw, setArcPreferCw] = useState<boolean | null>(null);
   const [orthoOn, setOrthoOn] = useState(false);
   const [showUnitsDialog, setShowUnitsDialog] = useState(false);
   const [showDimStyleDialog, setShowDimStyleDialog] = useState(false);
@@ -982,7 +991,23 @@ export function App() {
     const ui = eng.getUiState();
     if (ui.message) setCommandFeedback(ui.message);
     else if (ui.commandName) setCommandFeedback(ui.commandName);
+    if (!eng.isArcCommandRunning()) {
+      setArcPreferCw(null);
+    } else {
+      setArcPreferCw(eng.getArcPreferCw());
+    }
   }, []);
+
+  const toggleArcDirection = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng?.isArcCommandRunning()) return;
+    // Cycle: default (follow Ctrl / CCW) → sticky CW → sticky CCW → clear
+    const cur = eng.getArcPreferCw();
+    const next = cur === null ? true : cur === true ? false : null;
+    eng.setArcPreferCw(next);
+    setArcPreferCw(next);
+    refreshEngineUi();
+  }, [refreshEngineUi]);
 
   const syncCamera = useCallback((next: Camera) => {
     cameraRef.current = next;
@@ -1638,6 +1663,17 @@ export function App() {
       getCursor: () => cursorWorldRef.current,
       getPickToleranceWorld: () =>
         screenToleranceToWorld(cameraRef.current, pickboxPxRef.current),
+      getPendingArcMode: () => {
+        const mode = pendingArcModeRef.current;
+        pendingArcModeRef.current = null;
+        return mode;
+      },
+      getLastArcContinuation: () => arcContinuationRef.current,
+      setLastArcContinuation: (
+        next: { origin: { x: number; y: number }; tangent: { x: number; y: number } } | null,
+      ) => {
+        arcContinuationRef.current = next;
+      },
       activateTool: (tool: string) => {
         if (!activeDs()) return;
         activateToolOnly(tool as ToolId);
@@ -1786,9 +1822,26 @@ export function App() {
     refreshEngineUi();
   }, [activateToolOnly, activeSessionId, markDirty, refreshEngineUi]);
 
+  const activateArcMode = useCallback(
+    (mode: import('@ratecad/geometry').ArcConstructionMode = '3point') => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      pendingArcModeRef.current = mode;
+      activateToolOnly('arc');
+      eng.start('ARC');
+      refreshEngineUi();
+      setCommandFeedback(`ARC · ${mode}`);
+    },
+    [activateToolOnly, refreshEngineUi],
+  );
+
   const activateTool = useCallback(
     (tool: ToolId, dimKind?: DimensionKind) => {
       const eng = engineRef.current;
+      if (tool === 'arc' && eng) {
+        activateArcMode('3point');
+        return;
+      }
       if (tool === 'dimension' && eng) {
         const alias =
           dimKind === 'horizontal'
@@ -1823,7 +1876,7 @@ export function App() {
       if (tool === 'rectangle') setCommandFeedback('RECTANGLE');
       if (tool === 'area') setCommandFeedback('AREA');
     },
-    [activateToolOnly, refreshEngineUi],
+    [activateArcMode, activateToolOnly, refreshEngineUi],
   );
 
   const activateAreaMode = useCallback(
@@ -4095,7 +4148,11 @@ export function App() {
       const tool = sessionRef.current.activeTool;
 
       if (eng?.isRunning()) {
-        eng.submitPoint(paper, { shiftKey: event.shiftKey });
+        eng.submitPoint(paper, {
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        });
         refreshEngineUi();
         bumpVpDrag();
         return;
@@ -4271,7 +4328,11 @@ export function App() {
     }
     if (eng?.isRunning()) {
       const snap = snapWorld(world);
-      eng.submitPoint(snap.point, { shiftKey: event.shiftKey });
+      eng.submitPoint(snap.point, {
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+      });
       syncSession({
         ...sessionRef.current,
         lastSnap: snap,
@@ -4359,7 +4420,11 @@ export function App() {
       setCursorWorld(paper);
       const eng = engineRef.current;
       if (eng?.isRunning()) {
-        eng.onPointerMove(paper, { shiftKey: event.shiftKey });
+        eng.onPointerMove(paper, {
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        });
         refreshEngineUi();
         bumpVpDrag();
       }
@@ -4412,7 +4477,11 @@ export function App() {
       if (trimStroke.dragging) {
         eng.updateStroke(snap.point, { shiftKey: event.shiftKey });
       } else {
-        eng.onPointerMove(snap.point, { shiftKey: event.shiftKey });
+        eng.onPointerMove(snap.point, {
+          shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        });
       }
       syncSession({
         ...sessionRef.current,
@@ -4424,7 +4493,11 @@ export function App() {
     }
     if (eng?.isRunning()) {
       const snap = snapWorld(world);
-      eng.onPointerMove(snap.point, { shiftKey: event.shiftKey });
+      eng.onPointerMove(snap.point, {
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+      });
       syncSession({
         ...sessionRef.current,
         lastSnap: snap,
@@ -5005,6 +5078,7 @@ export function App() {
         onRedo={redo}
         onDeleteSelection={deleteSelection}
         onActivateTool={activateTool}
+        onActivateArcMode={activateArcMode}
         onRunCommand={runEngineCommand}
         onOpenUnits={() => setShowUnitsDialog(true)}
         onOpenDimStyle={() => setShowDimStyleDialog(true)}
@@ -6176,6 +6250,31 @@ export function App() {
           >
             Polar
           </button>
+          {engineUi?.commandName === 'ARC' ? (
+            <button
+              type="button"
+              className={`status-toggle${arcPreferCw === true ? ' active' : ''}`}
+              data-testid="status-arc-direction"
+              aria-pressed={arcPreferCw === true}
+              aria-label={
+                arcPreferCw === true
+                  ? 'Arc direction clockwise'
+                  : arcPreferCw === false
+                    ? 'Arc direction counterclockwise'
+                    : 'Arc direction default counterclockwise'
+              }
+              title={
+                arcPreferCw === true
+                  ? 'ARC direction: Clockwise (CW) — tap to set CCW'
+                  : arcPreferCw === false
+                    ? 'ARC direction: Counterclockwise (CCW) — tap to clear sticky'
+                    : 'ARC direction: CCW default (Ctrl = CW) — tap for sticky CW'
+              }
+              onClick={toggleArcDirection}
+            >
+              {arcPreferCw === true ? 'CW' : 'CCW'}
+            </button>
+          ) : null}
         </div>
         <div className="status-right">
           <span>

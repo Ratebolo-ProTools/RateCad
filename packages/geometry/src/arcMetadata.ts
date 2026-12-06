@@ -229,3 +229,102 @@ export function syncArcPolylineMetadata(
   }
   return next;
 }
+
+/** Logical drawing endpoints stored on native ArcEntity. */
+export type NativeArcDrawnMeta = {
+  from: Vec2;
+  to: Vec2;
+  drawnCcw: boolean;
+};
+
+export function readNativeArcDrawn(entity: Entity): NativeArcDrawnMeta | null {
+  if (entity.type !== 'arc' || !entity.metadata) return null;
+  const raw = (entity.metadata as { arcDrawn?: unknown }).arcDrawn;
+  if (!raw || typeof raw !== 'object') return null;
+  const drawn = raw as Record<string, unknown>;
+  const from = drawn.from as Vec2 | undefined;
+  const to = drawn.to as Vec2 | undefined;
+  const drawnCcw = drawn.drawnCcw;
+  if (
+    !from ||
+    !to ||
+    !isFiniteVec2(from) ||
+    !isFiniteVec2(to) ||
+    typeof drawnCcw !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    from: { x: from.x, y: from.y },
+    to: { x: to.x, y: to.y },
+    drawnCcw,
+  };
+}
+
+export function stripNativeArcDrawn(entity: Entity): Entity {
+  if (entity.type !== 'arc' || !entity.metadata) return entity;
+  const { arcDrawn: _drop, ...rest } = entity.metadata as Record<string, unknown> & {
+    arcDrawn?: unknown;
+  };
+  void _drop;
+  if (Object.keys(rest).length === 0) {
+    const { metadata: _m, ...without } = entity;
+    void _m;
+    return without as Entity;
+  }
+  return { ...entity, metadata: rest };
+}
+
+/**
+ * True when arcDrawn endpoints still lie on the current circle
+ * (within scale-aware tolerance). Stale world points fail this check.
+ */
+export function nativeArcDrawnConsistent(
+  entity: Entity,
+  tol?: number,
+): boolean {
+  if (entity.type !== 'arc') return false;
+  const drawn = readNativeArcDrawn(entity);
+  if (!drawn) return false;
+  const { center, radius } = entity.geometry;
+  const t = tol ?? arcMetaTolerance(radius, [center, drawn.from, drawn.to]);
+  if (Math.abs(distance(center, drawn.from) - radius) > t) return false;
+  if (Math.abs(distance(center, drawn.to) - radius) > t) return false;
+  return true;
+}
+
+/**
+ * Update `metadata.arcDrawn` after ArcEntity geometry was transformed with
+ * the same point map. Strips metadata when endpoints cannot stay on the circle.
+ */
+export function syncNativeArcDrawnMetadata(
+  entity: Entity,
+  options: ArcMetaMapOptions,
+): Entity {
+  if (entity.type !== 'arc') return entity;
+  const prev = readNativeArcDrawn(entity);
+  if (!prev) return entity;
+
+  const from = options.mapPoint(prev.from);
+  const to = options.mapPoint(prev.to);
+  if (!from || !to || !isFiniteVec2(from) || !isFiniteVec2(to)) {
+    return stripNativeArcDrawn(entity);
+  }
+
+  const next: Entity = {
+    ...entity,
+    metadata: {
+      ...(entity.metadata as Record<string, unknown> | undefined),
+      arcDrawn: {
+        from: { x: from.x, y: from.y },
+        to: { x: to.x, y: to.y },
+        drawnCcw: options.reverseOrientation ? !prev.drawnCcw : prev.drawnCcw,
+      },
+    },
+  };
+
+  if (!nativeArcDrawnConsistent(next)) {
+    return stripNativeArcDrawn(entity);
+  }
+  return next;
+}

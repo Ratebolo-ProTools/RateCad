@@ -4,6 +4,7 @@ import {
   expandDeleteIds,
   getCurrentLayer,
   removeEntities,
+  type ArcEntity,
   type CircleEntity,
   type DrawingDocument,
   type EntityId,
@@ -121,6 +122,50 @@ export class CreateCircleCommand implements Command {
         radius: this.radius,
       },
       properties: appearanceForNewEntity(doc),
+    };
+    return addEntity(doc, entity);
+  }
+
+  undo(doc: DrawingDocument): DrawingDocument {
+    return removeEntities(doc, [this.entityId]);
+  }
+}
+
+export class CreateArcCommand implements Command {
+  readonly name = 'CreateArc';
+  private readonly entityId: EntityId;
+
+  constructor(
+    private readonly center: Vec2,
+    private readonly radius: number,
+    private readonly startAngle: number,
+    private readonly endAngle: number,
+    entityId?: EntityId,
+    private readonly layerId?: LayerId,
+    private readonly metadata?: Record<string, unknown>,
+  ) {
+    this.entityId = entityId ?? createEntityId('arc');
+  }
+
+  getEntityId(): EntityId {
+    return this.entityId;
+  }
+
+  execute(doc: DrawingDocument): DrawingDocument {
+    const entity: ArcEntity = {
+      id: this.entityId,
+      type: 'arc',
+      layerId: this.layerId ?? getCurrentLayer(doc).id,
+      visible: true,
+      locked: false,
+      geometry: {
+        center: { ...this.center },
+        radius: this.radius,
+        startAngle: this.startAngle,
+        endAngle: this.endAngle,
+      },
+      properties: appearanceForNewEntity(doc),
+      ...(this.metadata ? { metadata: { ...this.metadata } } : {}),
     };
     return addEntity(doc, entity);
   }

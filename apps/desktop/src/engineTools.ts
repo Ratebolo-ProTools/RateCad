@@ -9,6 +9,7 @@ export const ENGINE_TOOLS: ReadonlySet<ToolId> = new Set([
   'polyline',
   'rectangle',
   'circle',
+  'arc',
   'move',
   'copy',
   'trim',

@@ -33,7 +33,7 @@ const UNSUPPORTED_VERBS = new Set([
   'array',
 ]);
 
-const DRAW_TYPES = ['line', 'circle', 'rectangle', 'polyline'] as const;
+const DRAW_TYPES = ['line', 'circle', 'rectangle', 'polyline', 'arc'] as const;
 type DrawType = (typeof DRAW_TYPES)[number];
 
 export type PromptClass =

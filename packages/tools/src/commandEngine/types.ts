@@ -154,6 +154,7 @@ export type CadCommandInputResult =
       prompt: CadPromptDefinition;
       status?: string;
       preview?: PreviewGeometry | null;
+      previewEntities?: import('@ratecad/core').Entity[] | null;
       dynamic?: CadDynamicInput | null;
       lastPoint?: Vec2 | null;
       message?: string | null;

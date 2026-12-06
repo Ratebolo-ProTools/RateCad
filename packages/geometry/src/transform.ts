@@ -5,7 +5,11 @@ import type {
   EntityId,
   Vec2,
 } from '@ratecad/core';
-import { syncArcPolylineMetadata } from './arcMetadata.js';
+import {
+  syncArcPolylineMetadata,
+  syncNativeArcDrawnMetadata,
+  stripNativeArcDrawn,
+} from './arcMetadata.js';
 import { isMText, resizeMTextWidth, widthFromRightGrip } from './mtext.js';
 import { distance } from './math.js';
 import { cross, normalize, pointOnSegment, rotatePoint } from './intersect.js';
@@ -51,14 +55,20 @@ export function translateEntity(entity: Entity, delta: Vec2): Entity | null {
           radius: entity.geometry.radius,
         },
       };
-    case 'arc':
-      return {
+    case 'arc': {
+      const moved: Entity = {
         ...entity,
         geometry: {
           ...entity.geometry,
           center: translatePoint(entity.geometry.center, delta),
         },
       };
+      return syncNativeArcDrawnMetadata(moved, {
+        mapPoint: (p) => translatePoint(p, delta),
+        angleDelta: 0,
+        radiusScale: 1,
+      });
+    }
     case 'polyline': {
       if (entity.geometry.vertices.length < 2) return null;
       const moved: Entity = {
@@ -316,18 +326,28 @@ export function applyGripEdit(
     case 'arc': {
       const { center, radius, startAngle, endAngle } = entity.geometry;
       if (target.kind === 'arc-center') {
-        return {
+        const delta = {
+          x: point.x - center.x,
+          y: point.y - center.y,
+        };
+        const next: Entity = {
           ...entity,
           geometry: { ...entity.geometry, center: { ...point } },
         };
+        return syncNativeArcDrawnMetadata(next, {
+          mapPoint: (p) => ({ x: p.x + delta.x, y: p.y + delta.y }),
+          angleDelta: 0,
+          radiusScale: 1,
+        });
       }
       if (target.kind === 'arc-radius') {
         const nextRadius = distance(center, point);
         if (!(nextRadius > 1e-12) || !Number.isFinite(nextRadius)) return null;
-        return {
+        // Radius change invalidates logical endpoints on the old circle.
+        return stripNativeArcDrawn({
           ...entity,
           geometry: { ...entity.geometry, radius: nextRadius },
-        };
+        });
       }
       if (target.kind === 'arc-start' || target.kind === 'arc-end') {
         const angle = Math.atan2(point.y - center.y, point.x - center.x);
@@ -336,7 +356,7 @@ export function applyGripEdit(
           startAngle: target.kind === 'arc-start' ? angle : startAngle,
           endAngle: target.kind === 'arc-end' ? angle : endAngle,
         };
-        const next = { ...entity, geometry };
+        const next = stripNativeArcDrawn({ ...entity, geometry });
         return validateEntityGeometry(next) ? next : null;
       }
       return null;

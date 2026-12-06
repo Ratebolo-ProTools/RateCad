@@ -37,6 +37,24 @@ export type DrawingIntent =
       vertices: Vec2[];
       closed: boolean;
       layerName: string | null;
+    }
+  | {
+      kind: 'arc';
+      /** Three-point construction when mid is set. */
+      mode: '3point' | 'sca' | 'ser' | 'continue';
+      start: Vec2;
+      mid?: Vec2;
+      end?: Vec2;
+      center?: Vec2;
+      /** Included angle in degrees (signed). */
+      angleDeg?: number;
+      /** Absolute radius in world units; sign selects major when negative. */
+      radius?: number;
+      /** Forward tangent for continuation / SED. */
+      tangent?: Vec2;
+      /** Drawing direction when applicable. Default CCW. */
+      ccw?: boolean;
+      layerName: string | null;
     };
 
 export interface ParsedDrawPrompt {

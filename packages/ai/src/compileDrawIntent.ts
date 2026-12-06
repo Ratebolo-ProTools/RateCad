@@ -1,5 +1,6 @@
 import type { DrawingDocument, Layer, LengthUnit, WorkspaceMode } from '@ratecad/core';
 import {
+  CreateArcCommand,
   CreateCircleCommand,
   CreateLineCommand,
   CreatePolylineCommand,
@@ -7,7 +8,15 @@ import {
   type Command,
   BatchCommand,
 } from '@ratecad/commands';
-import { LENGTH_UNIT_LABELS, distance, formatWorldLength } from '@ratecad/geometry';
+import {
+  LENGTH_UNIT_LABELS,
+  distance,
+  formatWorldLength,
+  solveStartCenterAngle,
+  solveStartEndRadius,
+  solveThreePointArc,
+  type ArcSolveOk,
+} from '@ratecad/geometry';
 import type { CompiledEntitySummary, ParsedDrawPrompt } from './drawingIntent.js';
 
 const MIN_SPAN = 1e-9;
@@ -120,6 +129,30 @@ export function compileDrawIntent(
         layer.id,
       );
       break;
+    case 'arc': {
+      const solved = solveArcIntent(intent);
+      if (!solved.ok) {
+        return { ok: false, error: solved.error };
+      }
+      detail = `Arc center ${fmtPoint(solved.center)}, radius ${fmt(solved.radius)}`;
+      command = new CreateArcCommand(
+        solved.center,
+        solved.radius,
+        solved.startAngle,
+        solved.endAngle,
+        undefined,
+        layer.id,
+        {
+          arcDrawn: {
+            from: { ...solved.from },
+            to: { ...solved.to },
+            drawnCcw: solved.drawnCcw,
+            mode: intent.mode,
+          },
+        },
+      );
+      break;
+    }
   }
 
   const summary = `${detail} on layer ${layer.name}.`;
@@ -212,7 +245,49 @@ function validateGeometry(parsed: ParsedDrawPrompt): string | null {
       }
       return null;
     }
+    case 'arc': {
+      const solved = solveArcIntent(intent);
+      return solved.ok ? null : solved.error;
+    }
   }
+}
+
+function solveArcIntent(
+  intent: Extract<ParsedDrawPrompt['intent'], { kind: 'arc' }>,
+): ArcSolveOk | { ok: false; error: string } {
+  if (intent.mode === '3point') {
+    if (!intent.mid || !intent.end) {
+      return { ok: false, error: 'Three-point arc needs start, intermediate, and end points.' };
+    }
+    return solveThreePointArc(intent.start, intent.mid, intent.end);
+  }
+  if (intent.mode === 'sca') {
+    if (!intent.center || intent.angleDeg == null) {
+      return {
+        ok: false,
+        error: 'Start/center/angle arc needs a center and included angle.',
+      };
+    }
+    return solveStartCenterAngle(intent.start, intent.center, intent.angleDeg);
+  }
+  if (intent.mode === 'ser') {
+    if (!intent.end || intent.radius == null) {
+      return {
+        ok: false,
+        error: 'Start/end/radius arc needs an end point and radius.',
+      };
+    }
+    return solveStartEndRadius(
+      intent.start,
+      intent.end,
+      intent.radius,
+      intent.ccw !== false,
+    );
+  }
+  return {
+    ok: false,
+    error: 'That arc construction needs interactive inputs. Use the ARC command.',
+  };
 }
 
 function finitePoint(point: { x: number; y: number }): boolean {

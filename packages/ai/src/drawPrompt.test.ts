@@ -101,6 +101,62 @@ describe('AI-2 draw prompts', () => {
     expect(diameter.parsed.assumptions.join(' ')).toMatch(/radius/i);
   });
 
+  it('parses and applies a three-point arc via the shared solver', () => {
+    const parsed = parseDrawPrompt(
+      'Draw an arc through 0,0, 5,5 and 10,0',
+      'ft',
+      'ft',
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.parsed.intent).toMatchObject({
+      kind: 'arc',
+      mode: '3point',
+      start: { x: 0, y: 0 },
+      mid: { x: 5, y: 5 },
+      end: { x: 10, y: 0 },
+    });
+
+    const spaced = parseDrawPrompt(
+      'Draw an arc through 0,0 5,5 10,0',
+      'ft',
+      'ft',
+    );
+    expect(spaced.ok).toBe(true);
+    if (spaced.ok) {
+      expect(spaced.parsed.intent).toMatchObject({
+        kind: 'arc',
+        mode: '3point',
+        start: { x: 0, y: 0 },
+        mid: { x: 5, y: 5 },
+        end: { x: 10, y: 0 },
+      });
+    }
+
+    const bus = new CommandBus(modelDoc());
+    const preview = previewDrawPrompt('Draw an arc through 0,0, 5,5 and 10,0', {
+      document: bus.getDocument(),
+      workspaceMode: 'MODEL_SPACE',
+    });
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) return;
+    const applied = applyPreparedDraw(bus, preview.prepared, 'MODEL_SPACE');
+    expect(applied.ok).toBe(true);
+    const arc = bus.getDocument().entities.find((e) => e.type === 'arc');
+    expect(arc?.type).toBe('arc');
+    if (arc?.type !== 'arc') return;
+    expect(arc.geometry.center.x).toBeCloseTo(5, 6);
+    expect(arc.geometry.center.y).toBeCloseTo(0, 6);
+    expect(arc.geometry.radius).toBeCloseTo(5, 6);
+  });
+
+  it('does not invent a continuation endpoint', () => {
+    const cont = parseDrawPrompt('Continue this line with a tangent arc', 'ft', 'ft');
+    expect(cont.ok).toBe(false);
+    if (cont.ok) return;
+    expect(cont.error).toMatch(/endpoint|Continue/i);
+  });
+
   it('applies world geometry, one undo, and redo', () => {
     const bus = new CommandBus(modelDoc());
     const preview = previewDrawPrompt(
