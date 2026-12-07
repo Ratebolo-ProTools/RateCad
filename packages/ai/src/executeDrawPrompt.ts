@@ -3,6 +3,7 @@ import type { DrawingDocument, WorkspaceMode } from '@ratecad/core';
 import { compileDrawIntent, type CompiledDraw, type DrawCompileContext } from './compileDrawIntent.js';
 import type { ParsedDrawPrompt } from './drawingIntent.js';
 import {
+  applyPreparedOffset,
   applyPreparedStretch,
   classifyCadPrompt,
   previewModifyPrompt,
@@ -70,14 +71,24 @@ export function applyPreparedDraw(
   workspaceMode: WorkspaceMode,
 ): ApplyDrawResult {
   if (prepared.kind === 'modify') {
-    if (!prepared.canApply || prepared.operation !== 'stretch') {
+    if (!prepared.canApply) {
       return {
         ok: false,
         error:
           'This preview only identifies an object and an operation. It does not change the drawing.',
       };
     }
-    return applyPreparedStretch(bus, prepared, workspaceMode);
+    if (prepared.operation === 'stretch') {
+      return applyPreparedStretch(bus, prepared, workspaceMode);
+    }
+    if (prepared.operation === 'offset') {
+      return applyPreparedOffset(bus, prepared, workspaceMode);
+    }
+    return {
+      ok: false,
+      error:
+        'This preview only identifies an object and an operation. It does not change the drawing.',
+    };
   }
   if (workspaceMode !== 'MODEL_SPACE') {
     return {

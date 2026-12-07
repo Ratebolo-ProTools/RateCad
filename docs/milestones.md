@@ -1,5 +1,123 @@
 # Milestones
 
+## Stage 6 — Professional OFFSET (Stage 6D checkpoint)
+
+Central deterministic `offsetEngine.computeOffset` shared by Command Engine V2
+`OFFSET`/`O`, tool preview, and AI Apply. No duplicate command engine or
+geometry model. Preview and commit use identical geometry. Feet-based world
+units preserved. Stage 4 ARC metadata policy and Stage 5 STRETCH AI execution
+preserved.
+
+### Verified implementation
+
+- Shared deterministic OFFSET engine (`packages/geometry/src/offsetEngine.ts`)
+- LINE OFFSET
+- CIRCLE OFFSET
+- ARC OFFSET (sweep/center/metadata regeneration; collapse rejected)
+- RECTANGLE OFFSET
+- Open/closed straight POLYLINE OFFSET
+- Fixed-distance mode
+- Two-point distance mode (pointer + typed length)
+- Through-point mode (finite LINE/ARC domain enforced)
+- Continuous OFFSET
+- Multiple OFFSET (single-entity chain; multi-entity round exits safely)
+- In-command Undo
+- Erase Source (atomic with create; unsafe erase rejected)
+- Source/Current Layer
+- OFFSETGAPTYPE 0/1/2
+- Sharp corners
+- Exact rounded corners (4 LINE + 4 ARC entities; no bulge schema)
+- Chamfer corners (perpendicular distance = offset)
+- Geometry validation before commit
+- Arc `arcDrawn` metadata regeneration
+- AI OFFSET Preview and Apply (stale preview rejection; batch dry-run)
+- Atomic CommandBus transactions
+- Rounded LINE+ARC boundary AREA recognition (Boundary Engine)
+- Native wall centerline OFFSET (engine scope)
+- Erase Source safety: locked target layer, dimension references, hosted
+  door/window walls, invalid inward collapse (no partial output / no undo)
+
+### Geometry verification
+
+Rounded rectangle (10 ft × 10 ft, outward 2 ft, OFFSETGAPTYPE=1):
+
+- Result: 4 LINE + 4 ARC, corner radius 2 ft
+- Area: 192.5663706144 ft²
+- Perimeter: 52.5663706144 ft
+- Connectivity, tangency, exact 90° corner sweeps: AUTOMATED PASS
+- Boundary Engine recognition + automated AREA: AUTOMATED PASS
+- Browser AREA Pick Inside workflow: PARTIAL / incomplete
+
+Architectural demo (20 ft × 15 ft, outward 9 in):
+
+- Outer width 21.5 ft, outer height 16.5 ft
+- Inner area 300 ft², outer area 354.75 ft², difference 54.75 ft²
+- Verification: automated engine + AI Preview/Apply; browser AI Apply PASS
+
+### Manual / browser verification
+
+Stage 6B/6C accepted for verified implementation scope. Stage 6D safety gates
+passed with focused regression tests. Browser automation verified ribbon Offset
+controls, AI draw/Apply paths, and demo geometry. Full physical mouse matrix,
+mobile touch, Save/Open-dialog roundtrip, and complete ARC browser matrix remain
+incomplete (see limitations).
+
+### Measured engine benchmarks (not browser frame rates)
+
+Environment: Windows, Node v24.20.0.
+
+Stage 6B:
+
+| Case | Median compute |
+| ---: | ---: |
+| Line offset amid 100–10000 entities | ~0.07 ms |
+| Open polyline 10 segments | ~0.12 ms |
+| Open polyline 100 segments | ~0.64 ms |
+| Open polyline 1000 segments | ~3.1 ms |
+
+Stage 6C remeasure:
+
+| Case | Median compute |
+| ---: | ---: |
+| Open polyline 10 segments | ~0.13 ms |
+| Open polyline 100 segments | ~0.51 ms |
+| Open polyline 1000 segments | ~2.0 ms |
+
+### Official Autodesk references (verified cloudhelp)
+
+- OFFSET (Command): https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Core/files/GUID-C0E4246D-C420-42BD-A6FC-8B1852EFD005.htm
+- About Offsetting Objects: https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Core/files/GUID-704C1ADE-A4AE-4A85-8822-454ACAC1345A.htm
+- OFFSETGAPTYPE: https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Core/files/GUID-EB2A74E1-E6C8-4690-9658-7F731AB7FD84.htm
+- To Offset an Object: https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-F6B26611-5D88-41DD-9BC2-DFB739528BD8.htm
+
+Differences: RateCAD round corners emit independent LINE+ARC entities (not a
+single polyline with bulges). Miter limit 10× segment length is RateCAD policy,
+not documented AutoCAD parity. Exact AutoCAD parity is not claimed for
+unverified behavior.
+
+### Remaining limitations (Stage 6)
+
+1. Curved PolylineEntity OFFSET is unsupported (no bulge representation).
+2. Rounded OFFSET creates independent exact LINE and ARC entities.
+3. Rounded multi-entity contours cannot automatically chain in Multiple mode.
+4. Complex topology is safely rejected where reliable contour resolution is
+   unavailable.
+5. Miter limit 10 × segment length is RateCAD-specific policy (not the
+   conventional offset-distance-based miter ratio or documented AutoCAD parity).
+6. Full ARC OFFSET browser matrix remains incomplete.
+7. Continue Arc and radius/diameter dimensions on offset arcs require further
+   browser verification.
+8. Full pointer-driven command matrix remains incomplete.
+9. Native wall browser verification remains incomplete.
+10. Hosted door/window cloning is unsupported (Erase Source rejects hosted walls).
+11. Full mobile touch workflow remains untested.
+12. Actual Save/Open-dialog roundtrip remains untested.
+13. OFFSET-specific serialization verification remains partial.
+14. Full layer/property browser matrix remains incomplete.
+15. Full Ortho/Polar/OSNAP and display-unit browser matrix remains incomplete.
+16. Full rounded AREA browser workflow remains incomplete.
+17. Exact AutoCAD parity is not claimed for unverified behavior.
+
 ## Stage 5 — Professional STRETCH (approved checkpoint)
 
 Central deterministic stretch engine (`stretchEngine`), `STRETCH`/`S`
@@ -51,9 +169,9 @@ Environment: Windows, Node v24.20.0.
 10. TRIM/EXTEND dimension associativity remains an existing backlog item.
 11. Block/TEXT/MTEXT browser verification remains incomplete.
 12. Full explicit-unit, Ortho, Polar and OSNAP browser matrix remains incomplete.
-13. Non-STRETCH AI modify operations remain preview-only.
+13. Non-STRETCH/OFFSET AI modify operations remain preview-only.
 14. Large-drawing preview optimization remains future work.
-15. ARC OFFSET remains unsupported.
+15. ARC OFFSET delivered in Stage 6 (see Stage 6 limitations).
 
 ## Stage 4 — Professional ARC (approved checkpoint)
 
@@ -64,7 +182,7 @@ properties, radial dimensions, curved AREA/boundary, and AI ARC prompts.
 
 ### Remaining backlog (not resolved in Stage 4)
 
-1. ARC OFFSET is not supported.
+1. ARC OFFSET delivered in Stage 6.
 2. Full ARC snap and zoom-dependent selection browser matrix remains incomplete.
 3. Open POLYLINE Continue Arc has not been browser-tested.
 4. Full ROTATE/SCALE/MIRROR and Continue Arc browser verification remains incomplete.

@@ -5,13 +5,19 @@ import type {
   Vec2,
   WorkspaceMode,
 } from '@ratecad/core';
-import { StretchEntitiesCommand } from '@ratecad/commands';
+import {
+  BatchCommand,
+  OffsetEntityCommand,
+  StretchEntitiesCommand,
+} from '@ratecad/commands';
 import type { CommandBus } from '@ratecad/commands';
 import {
   LENGTH_UNIT_LABELS,
   applyStretch,
+  computeOffset,
   formatWorldLength,
   getDefiningPoints,
+  isSupportedOffsetSource,
   parseLength,
   type StretchPointKey,
   type StretchTarget,
@@ -55,6 +61,14 @@ export type PromptClass =
 
 export function classifyCadPrompt(prompt: string): PromptClass {
   const text = normalizeDrawPrompt(prompt).replace(/^(?:please\s+)?/, '');
+  // "Create five parallel offsets …" is OFFSET, not DRAW.
+  if (
+    /^(?:draw|create|add)\b/.test(text) &&
+    /\boffsets?\b/.test(text) &&
+    /\b(parallel|above|below|left|right|both\s+sides?)\b/.test(text)
+  ) {
+    return { kind: 'modify', operation: 'offset' };
+  }
   if (/^(?:draw|create|add)\b/.test(text)) return { kind: 'draw' };
   // "Move the selected vertices …" is STRETCH intent, not whole-object MOVE.
   if (
@@ -82,6 +96,25 @@ export interface PreparedStretchPayload {
   selectionIds: string[];
 }
 
+export interface PreparedOffsetPayload {
+  sourceId: string;
+  distance: number;
+  sidePoints: Vec2[];
+  /** Direction/side token used to re-resolve probes for Multiple chaining. */
+  side: string;
+  /** Optional repeated Multiple count (same side), capped. */
+  multipleCount: number;
+  eraseSource: false;
+  layerPolicy: 'source' | 'current';
+  documentUpdatedAt: string;
+  entityRoster: string;
+  entityFingerprints: Record<string, string>;
+  selectionIds: string[];
+}
+
+/** Documented AI OFFSET Multiple / both-side safety limit. */
+export const AI_OFFSET_MAX_COUNT = 20;
+
 export type PreparedModify =
   | {
       kind: 'modify';
@@ -105,6 +138,18 @@ export type PreparedModify =
       executionNote: string;
       entities: EntityDescription[];
       stretch: PreparedStretchPayload;
+    }
+  | {
+      kind: 'modify';
+      canApply: true;
+      prompt: string;
+      operation: 'offset';
+      summary: string;
+      assumptions: string[];
+      unitsLabel: string;
+      executionNote: string;
+      entities: EntityDescription[];
+      offset: PreparedOffsetPayload;
     };
 
 export type ModifyPreviewResult =
@@ -132,6 +177,9 @@ export function previewModifyPrompt(
   const operation = classified.operation;
   if (operation === 'stretch') {
     return previewStretchPrompt(prompt, document);
+  }
+  if (operation === 'offset') {
+    return previewOffsetPrompt(prompt, document);
   }
   return previewIdentifyOnly(prompt, document, operation);
 }
@@ -408,6 +456,487 @@ export function applyPreparedStretch(
           : 'The STRETCH could not be applied.',
     };
   }
+}
+
+function previewOffsetPrompt(
+  prompt: string,
+  document: DrawingDocument,
+): ModifyPreviewResult {
+  const normalized = normalizeDrawPrompt(prompt);
+  const worldUnit = document.settings.worldUnit ?? 'ft';
+  const displayUnit = document.settings.units;
+  const unitsLabel = `${LENGTH_UNIT_LABELS[displayUnit]} · stored in ${LENGTH_UNIT_LABELS[worldUnit]}`;
+
+  const length = readLength(prompt, worldUnit, displayUnit);
+  if (length == null || !(length > 0)) {
+    return {
+      ok: false,
+      error: `OFFSET needs a positive distance (for example 9 inches or 500 mm). ${NOT_CREATED}`,
+    };
+  }
+
+  const bothSides = /\bboth\s+sides?\b/.test(normalized);
+  let multipleCount = readOffsetMultipleCount(normalized);
+  if (multipleCount > AI_OFFSET_MAX_COUNT) {
+    return {
+      ok: false,
+      error: `OFFSET Multiple count exceeds the safe limit of ${AI_OFFSET_MAX_COUNT}. ${NOT_CREATED}`,
+    };
+  }
+
+  const sideKind = readOffsetSideIntent(normalized, bothSides);
+  if (!sideKind.ok) return sideKind;
+
+  const reference = readOffsetReference(prompt, normalized);
+  if (!reference.ok) return reference;
+  const resolved = resolveReference(reference.reference, document, 'offset');
+  if (!resolved.ok) return resolved;
+  if (resolved.entities.length !== 1) {
+    return {
+      ok: false,
+      error: `Select exactly one object to OFFSET. ${NOT_CREATED}`,
+    };
+  }
+
+  const entity = document.entities.find((e) => e.id === resolved.entities[0]!.id);
+  if (!entity) {
+    return { ok: false, error: `No valid OFFSET target. ${NOT_CREATED}` };
+  }
+  if (!isSupportedOffsetSource(entity)) {
+    return {
+      ok: false,
+      error: `${entity.type} OFFSET is not supported. ${NOT_CREATED}`,
+    };
+  }
+  const layer = document.layers.find((l) => l.id === entity.layerId);
+  if (!layer || layer.locked || !layer.visible) {
+    return {
+      ok: false,
+      error: `Source layer is locked, hidden, or missing. ${NOT_CREATED}`,
+    };
+  }
+  if (entity.locked || !entity.visible) {
+    return {
+      ok: false,
+      error: `${entity.type} ${entity.id} is locked or hidden. ${NOT_CREATED}`,
+    };
+  }
+
+  const sidePoints = resolveOffsetSidePoints(entity, sideKind.side, length);
+  if (!sidePoints.ok) return sidePoints;
+
+  // Dry-run entire batch before enabling Apply
+  let drySource = entity;
+  const chainPreview = sidePoints.points.length === 1 && multipleCount > 1;
+  for (let i = 0; i < multipleCount; i += 1) {
+    const probes =
+      chainPreview && i > 0
+        ? resolveOffsetSidePoints(drySource, sideKind.side, length)
+        : sidePoints;
+    if (!probes.ok) return probes;
+    for (const sp of probes.points) {
+      const dry = computeOffset({
+        source: drySource,
+        mode: 'distance',
+        distance: length,
+        sideOrThroughPoint: sp,
+        gapType: 0,
+        layerPolicy: 'source',
+        eraseSource: false,
+      });
+      if (!dry.ok) {
+        return { ok: false, error: `${dry.reason} ${NOT_CREATED}` };
+      }
+      if (chainPreview) {
+        drySource = dry.entities[0]!;
+      }
+    }
+  }
+
+  const formatted = formatWorldLength(length, worldUnit, displayUnit, {
+    precision: 4,
+  });
+  const summary = `OFFSET — ${entity.type} ${entity.id}. ${formatted} ${sideKind.side}${
+    bothSides ? ' (both sides)' : ''
+  }${multipleCount > 1 ? ` ×${multipleCount}` : ''}. Ready to apply.`;
+
+  return {
+    ok: true,
+    prepared: {
+      kind: 'modify',
+      canApply: true,
+      prompt: prompt.trim(),
+      operation: 'offset',
+      summary,
+      assumptions: [
+        'Erase Source = No (AI default).',
+        'Layer = Source.',
+        'OFFSETGAPTYPE = 0 (sharp).',
+      ],
+      unitsLabel,
+      executionNote:
+        'Preview validated. Apply runs OffsetEntityCommand through the CommandBus (one undo).',
+      entities: resolved.entities,
+      offset: {
+        sourceId: entity.id,
+        distance: length,
+        sidePoints: sidePoints.points,
+        side: sideKind.side,
+        multipleCount,
+        eraseSource: false,
+        layerPolicy: 'source',
+        documentUpdatedAt: document.meta.updatedAt,
+        entityRoster: rosterFingerprint(document),
+        entityFingerprints: { [entity.id]: fingerprintEntity(entity) },
+        selectionIds: [...document.selection],
+      },
+    },
+  };
+}
+
+export function applyPreparedOffset(
+  bus: CommandBus,
+  prepared: Extract<PreparedModify, { canApply: true; operation: 'offset' }>,
+  workspaceMode: WorkspaceMode,
+): ApplyModifyResult {
+  if (workspaceMode !== 'MODEL_SPACE') {
+    return {
+      ok: false,
+      error: 'AI OFFSET works in model space. Switch to the Model tab and try again.',
+    };
+  }
+  const doc = bus.getDocument();
+  if (
+    doc.meta.updatedAt !== prepared.offset.documentUpdatedAt ||
+    rosterFingerprint(doc) !== prepared.offset.entityRoster
+  ) {
+    return {
+      ok: false,
+      error:
+        'The drawing changed after the OFFSET preview. Generate the preview again.',
+    };
+  }
+  const expected = new Set(prepared.offset.selectionIds);
+  const current = new Set(doc.selection);
+  if (
+    expected.size > 0 &&
+    (expected.size !== current.size ||
+      [...expected].some((id) => !current.has(id)))
+  ) {
+    return {
+      ok: false,
+      error:
+        'Selection changed after the OFFSET preview. Generate the preview again.',
+    };
+  }
+
+  const source = doc.entities.find((e) => e.id === prepared.offset.sourceId);
+  if (!source) {
+    return {
+      ok: false,
+      error: `Source ${prepared.offset.sourceId} is no longer in the drawing.`,
+    };
+  }
+  if (
+    fingerprintEntity(source) !==
+    prepared.offset.entityFingerprints[source.id]
+  ) {
+    return {
+      ok: false,
+      error: `Geometry for ${source.id} changed after the preview. Generate the preview again.`,
+    };
+  }
+  const layer = doc.layers.find((l) => l.id === source.layerId);
+  if (!layer || layer.locked || !layer.visible) {
+    return { ok: false, error: 'Source layer is locked, hidden, or missing.' };
+  }
+
+  const commands: OffsetEntityCommand[] = [];
+  let currentSource: Entity = structuredClone(source);
+  const chainMultiple =
+    prepared.offset.sidePoints.length === 1 &&
+    prepared.offset.multipleCount > 1;
+  for (let i = 0; i < prepared.offset.multipleCount; i += 1) {
+    const resolvedSides =
+      chainMultiple && i > 0
+        ? resolveOffsetSidePoints(
+            currentSource,
+            prepared.offset.side,
+            prepared.offset.distance,
+          )
+        : ({ ok: true as const, points: prepared.offset.sidePoints });
+    if (!resolvedSides.ok) return resolvedSides;
+    for (const sp of resolvedSides.points) {
+      try {
+        const cmd = new OffsetEntityCommand(
+          currentSource,
+          prepared.offset.distance,
+          sp,
+          undefined,
+          {
+            mode: 'distance',
+            gapType: 0,
+            layerPolicy: prepared.offset.layerPolicy,
+            currentLayerId: doc.currentLayerId,
+            eraseSource: false,
+          },
+        );
+        commands.push(cmd);
+        if (chainMultiple) {
+          const nextId = cmd.getCreatedId();
+          const dry = computeOffset({
+            source: currentSource,
+            mode: 'distance',
+            distance: prepared.offset.distance,
+            sideOrThroughPoint: sp,
+            gapType: 0,
+            layerPolicy: prepared.offset.layerPolicy,
+            currentLayerId: doc.currentLayerId,
+            eraseSource: false,
+            newIds: [nextId],
+          });
+          if (!dry.ok) {
+            return { ok: false, error: dry.reason };
+          }
+          currentSource = structuredClone(dry.entities[0]!);
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'The OFFSET could not be prepared.',
+        };
+      }
+    }
+  }
+
+  if (commands.length === 0) {
+    return { ok: false, error: 'OFFSET would not change the drawing.' };
+  }
+
+  try {
+    if (commands.length === 1) {
+      bus.execute(commands[0]!);
+    } else {
+      bus.execute(new BatchCommand(commands));
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'The OFFSET could not be applied.',
+    };
+  }
+}
+
+function readOffsetMultipleCount(normalized: string): number {
+  const wordMap: Record<string, number> = {
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
+    eleven: 11,
+    twelve: 12,
+  };
+  const digit = normalized.match(
+    /\b(?:create\s+)?(\d+)\s+(?:parallel\s+)?offsets?\b/,
+  )?.[1];
+  if (digit) {
+    const n = Number(digit);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+  const word = normalized.match(
+    /\b(?:create\s+)?(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:parallel\s+)?offsets?\b/,
+  )?.[1];
+  if (word && wordMap[word]) return wordMap[word]!;
+  return 1;
+}
+
+function readOffsetSideIntent(
+  normalized: string,
+  bothSides: boolean,
+):
+  | { ok: true; side: string }
+  | { ok: false; error: string } {
+  if (bothSides) return { ok: true, side: 'both' };
+  const inward = /\b(inward|inside)\b/.test(normalized);
+  const outward = /\b(outward|outside)\b/.test(normalized);
+  if (inward && !outward) return { ok: true, side: 'inward' };
+  if (outward && !inward) return { ok: true, side: 'outward' };
+  if (/\babove\b/.test(normalized)) return { ok: true, side: 'up' };
+  if (/\bbelow\b/.test(normalized)) return { ok: true, side: 'down' };
+  const dir = readDirection(normalized);
+  if (dir) return { ok: true, side: dir };
+  return {
+    ok: false,
+    error: `OFFSET needs a side or direction (inward, outward, up, down, left, or right). ${NOT_CREATED}`,
+  };
+}
+
+function readOffsetReference(
+  original: string,
+  normalized: string,
+): { ok: true; reference: Reference } | { ok: false; error: string } {
+  const selected = normalized.match(
+    /\b(?:the\s+)?selected\s+(line|circle|rectangle|polyline|arc|wall|object|entity|boundary|centerline)\b/,
+  );
+  if (selected) {
+    const word = selected[1]!;
+    const type =
+      word === 'boundary' || word === 'centerline' || word === 'object' || word === 'entity'
+        ? 'any'
+        : referenceType(word);
+    return {
+      ok: true,
+      reference: { mode: 'selected', type, count: 1 },
+    };
+  }
+  const thisObj = normalized.match(
+    /\bthis\s+(line|circle|rectangle|polyline|arc|wall|closed\s+boundary|centerline)\b/,
+  );
+  if (thisObj) {
+    const word = thisObj[1]!.replace('closed ', '');
+    const type =
+      word === 'boundary' || word === 'centerline' ? 'any' : referenceType(word);
+    return {
+      ok: true,
+      reference: { mode: 'selected', type, count: 1 },
+    };
+  }
+  return readReference(original, normalized);
+}
+
+function resolveOffsetSidePoints(
+  entity: Entity,
+  side: string,
+  distance: number,
+): { ok: true; points: Vec2[] } | { ok: false; error: string } {
+  void distance;
+  if (side === 'both') {
+    if (entity.type === 'line' || entity.type === 'wall') {
+      const mid = {
+        x: (entity.geometry.start.x + entity.geometry.end.x) / 2,
+        y: (entity.geometry.start.y + entity.geometry.end.y) / 2,
+      };
+      return {
+        ok: true,
+        points: [
+          { x: mid.x, y: mid.y + 1 },
+          { x: mid.x, y: mid.y - 1 },
+        ],
+      };
+    }
+    return {
+      ok: false,
+      error: `Both-side OFFSET is supported for lines and walls. ${NOT_CREATED}`,
+    };
+  }
+
+  if (entity.type === 'circle' || entity.type === 'arc') {
+    const { center, radius } = entity.geometry;
+    if (side === 'inward' || side === 'outward') {
+      const r = side === 'outward' ? radius + 1 : Math.max(radius * 0.5, radius - 1);
+      return {
+        ok: true,
+        points: [{ x: center.x + r, y: center.y }],
+      };
+    }
+    return {
+      ok: false,
+      error: `Circle/arc OFFSET needs inward or outward. ${NOT_CREATED}`,
+    };
+  }
+
+  if (entity.type === 'rectangle' || (entity.type === 'polyline' && entity.geometry.closed)) {
+    if (side !== 'inward' && side !== 'outward') {
+      return {
+        ok: false,
+        error: `Closed contour OFFSET needs inward or outward. ${NOT_CREATED}`,
+      };
+    }
+    // Use existing helper via a probe from computeOffset dry path: pick center/out
+    if (entity.type === 'rectangle') {
+      const minX = Math.min(entity.geometry.corner1.x, entity.geometry.corner2.x);
+      const maxX = Math.max(entity.geometry.corner1.x, entity.geometry.corner2.x);
+      const minY = Math.min(entity.geometry.corner1.y, entity.geometry.corner2.y);
+      const maxY = Math.max(entity.geometry.corner1.y, entity.geometry.corner2.y);
+      if (side === 'inward') {
+        return {
+          ok: true,
+          points: [{ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }],
+        };
+      }
+      return { ok: true, points: [{ x: maxX + 1, y: (minY + maxY) / 2 }] };
+    }
+    const v = entity.geometry.vertices;
+    const cx = v.reduce((s, p) => s + p.x, 0) / v.length;
+    const cy = v.reduce((s, p) => s + p.y, 0) / v.length;
+    if (side === 'inward') return { ok: true, points: [{ x: cx, y: cy }] };
+    return { ok: true, points: [{ x: cx + 1e6, y: cy }] };
+  }
+
+  if (entity.type === 'line' || entity.type === 'wall') {
+    const mid = {
+      x: (entity.geometry.start.x + entity.geometry.end.x) / 2,
+      y: (entity.geometry.start.y + entity.geometry.end.y) / 2,
+    };
+    const map: Record<string, Vec2> = {
+      up: { x: mid.x, y: mid.y + 1 },
+      north: { x: mid.x, y: mid.y + 1 },
+      down: { x: mid.x, y: mid.y - 1 },
+      south: { x: mid.x, y: mid.y - 1 },
+      right: { x: mid.x + 1, y: mid.y },
+      east: { x: mid.x + 1, y: mid.y },
+      left: { x: mid.x - 1, y: mid.y },
+      west: { x: mid.x - 1, y: mid.y },
+    };
+    const pt = map[side];
+    if (!pt) {
+      return {
+        ok: false,
+        error: `Could not resolve OFFSET side "${side}". ${NOT_CREATED}`,
+      };
+    }
+    return { ok: true, points: [pt] };
+  }
+
+  if (entity.type === 'polyline') {
+    const map: Record<string, Vec2> = {
+      up: { x: 0, y: 1 },
+      north: { x: 0, y: 1 },
+      down: { x: 0, y: -1 },
+      south: { x: 0, y: -1 },
+      right: { x: 1, y: 0 },
+      east: { x: 1, y: 0 },
+      left: { x: -1, y: 0 },
+      west: { x: -1, y: 0 },
+    };
+    const delta = map[side];
+    if (!delta) {
+      return {
+        ok: false,
+        error: `Open polyline OFFSET needs a direction. ${NOT_CREATED}`,
+      };
+    }
+    const a = entity.geometry.vertices[0]!;
+    return { ok: true, points: [{ x: a.x + delta.x, y: a.y + delta.y }] };
+  }
+
+  return {
+    ok: false,
+    error: `${entity.type} OFFSET side could not be resolved. ${NOT_CREATED}`,
+  };
 }
 
 type StretchPointIntent =

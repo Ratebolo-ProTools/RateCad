@@ -17,10 +17,12 @@ import { intersectSegments } from './intersect.js';
 import {
   areaFromArcClosedByPath,
   areaFromCircle,
+  areaFromLineArcLoop,
   areaFromPolygon,
   type AreaComputation,
 } from './areaEngine.js';
 import { ccwSweep, pointOnCircle } from './arc.js';
+import type { ArcEntity, LineEntity } from '@ratecad/core';
 import {
   findLoopAtPoint,
   joinToleranceForWalls,
@@ -230,6 +232,163 @@ export function findArcClosedBoundariesAtPoint(
     if (!pointInPolygon(point, result.outer)) continue;
     hits.push(result);
   }
+  hits.sort((a, b) => (a.ok && b.ok ? a.area - b.area : 0));
+  return hits;
+}
+
+type LineArcEdge =
+  | {
+      kind: 'line';
+      id: EntityId;
+      a: Vec2;
+      b: Vec2;
+      used: boolean;
+    }
+  | {
+      kind: 'arc';
+      id: EntityId;
+      a: Vec2;
+      b: Vec2;
+      center: Vec2;
+      radius: number;
+      startAngle: number;
+      endAngle: number;
+      used: boolean;
+    };
+
+/**
+ * Closed contours built from independent LINE + ARC entities that meet at
+ * endpoints (OFFSETGAPTYPE=1 rounded output). Exact area — no polyline bulge.
+ */
+export function findLineArcClosedBoundariesAtPoint(
+  entities: Entity[],
+  point: Vec2,
+  tol: number = DEFAULT_TOL,
+): AreaComputation[] {
+  const edges: LineArcEdge[] = [];
+  for (const e of entities) {
+    if (!e.visible || e.locked) continue;
+    if (e.type === 'line') {
+      const line = e as LineEntity;
+      edges.push({
+        kind: 'line',
+        id: line.id,
+        a: { ...line.geometry.start },
+        b: { ...line.geometry.end },
+        used: false,
+      });
+    } else if (e.type === 'arc') {
+      const arc = e as ArcEntity;
+      const sweep = ccwSweep(arc.geometry.startAngle, arc.geometry.endAngle);
+      if (!(sweep > 1e-12) || sweep >= Math.PI * 2 - 1e-9) continue;
+      edges.push({
+        kind: 'arc',
+        id: arc.id,
+        a: pointOnCircle(
+          arc.geometry.center,
+          arc.geometry.radius,
+          arc.geometry.startAngle,
+        ),
+        b: pointOnCircle(
+          arc.geometry.center,
+          arc.geometry.radius,
+          arc.geometry.endAngle,
+        ),
+        center: { ...arc.geometry.center },
+        radius: arc.geometry.radius,
+        startAngle: arc.geometry.startAngle,
+        endAngle: arc.geometry.endAngle,
+        used: false,
+      });
+    }
+  }
+  if (edges.length < 2) return [];
+
+  const nodes: Vec2[] = [];
+  const nodeOf = (p: Vec2): number => {
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (nearlyEqual(nodes[i]!, p, tol)) return i;
+    }
+    nodes.push({ ...p });
+    return nodes.length - 1;
+  };
+  const adj = new Map<number, number[]>();
+  const ends: Array<{ ai: number; bi: number }> = [];
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i]!;
+    const ai = nodeOf(e.a);
+    const bi = nodeOf(e.b);
+    ends.push({ ai, bi });
+    if (ai === bi) continue;
+    const la = adj.get(ai) ?? [];
+    la.push(i);
+    adj.set(ai, la);
+    const lb = adj.get(bi) ?? [];
+    lb.push(i);
+    adj.set(bi, lb);
+  }
+
+  const hits: AreaComputation[] = [];
+  for (let startEdge = 0; startEdge < edges.length; startEdge += 1) {
+    if (edges[startEdge]!.used) continue;
+    const pieces: Parameters<typeof areaFromLineArcLoop>[0] = [];
+    const sourceIds: EntityId[] = [];
+    let curNode = ends[startEdge]!.ai;
+    let edgeIdx = startEdge;
+    let guard = 0;
+    while (guard++ < edges.length + 2) {
+      const edge = edges[edgeIdx]!;
+      if (edge.used && edgeIdx !== startEdge) break;
+      edge.used = true;
+      sourceIds.push(edge.id);
+      const { ai, bi } = ends[edgeIdx]!;
+      const forward = curNode === ai;
+      const nextNode = forward ? bi : ai;
+      if (edge.kind === 'line') {
+        pieces.push({
+          kind: 'line',
+          a: forward ? edge.a : edge.b,
+          b: forward ? edge.b : edge.a,
+          sourceId: edge.id,
+        });
+      } else {
+        pieces.push({
+          kind: 'arc',
+          center: edge.center,
+          radius: edge.radius,
+          startAngle: edge.startAngle,
+          endAngle: edge.endAngle,
+          forward,
+          sourceId: edge.id,
+        });
+      }
+      curNode = nextNode;
+      const candidates = (adj.get(curNode) ?? []).filter(
+        (i) => i !== edgeIdx && !edges[i]!.used,
+      );
+      if (!candidates.length) {
+        // Closed if we returned to the start edge's unused twin link.
+        const close = (adj.get(curNode) ?? []).find((i) => i === startEdge);
+        if (close !== undefined && pieces.length >= 2) {
+          const result = areaFromLineArcLoop(pieces, sourceIds);
+          if (result.ok && pointInPolygon(point, result.outer)) {
+            hits.push(result);
+          }
+        }
+        break;
+      }
+      // Prefer unique degree-2 continuation.
+      edgeIdx = candidates[0]!;
+      if (edgeIdx === startEdge) {
+        const result = areaFromLineArcLoop(pieces, sourceIds);
+        if (result.ok && pointInPolygon(point, result.outer)) {
+          hits.push(result);
+        }
+        break;
+      }
+    }
+  }
+
   hits.sort((a, b) => (a.ok && b.ok ? a.area - b.area : 0));
   return hits;
 }
@@ -537,8 +696,17 @@ export function findBoundaryAtPoint(
     point,
     options.tolerance ?? DEFAULT_TOL,
   );
-  if (arcHits.length) {
-    return arcHits[0]!;
+  // 1c) Multi-entity LINE+ARC closed contours (rounded OFFSET output)
+  const lineArcHits = findLineArcClosedBoundariesAtPoint(
+    entities,
+    point,
+    options.tolerance ?? DEFAULT_TOL,
+  );
+  const curvedHits = [...arcHits, ...lineArcHits].sort((a, b) =>
+    a.ok && b.ok ? a.area - b.area : 0,
+  );
+  if (curvedHits.length) {
+    return curvedHits[0]!;
   }
 
   // 2) Existing room entities

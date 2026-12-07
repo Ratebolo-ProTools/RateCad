@@ -674,12 +674,14 @@ export {
 } from './executeDrawPrompt.js';
 export { describeEntity, describeSelection } from './entitySummary.js';
 export {
+  applyPreparedOffset,
   applyPreparedStretch,
   classifyCadPrompt,
   previewModifyPrompt,
   MODIFY_OPERATIONS,
   type ModifyOperation,
   type PreparedModify,
+  type PreparedOffsetPayload,
   type PreparedStretchPayload,
 } from './modifyPreview.js';
 

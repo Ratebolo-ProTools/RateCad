@@ -1094,7 +1094,10 @@ export function Ribbon(props: RibbonProps) {
                     type="button"
                     className={`ribbon-small${isActive('offset') ? ' active' : ''}`}
                     data-testid="tool-offset"
-                    title={tip('Offset', ['O', 'OFFSET'])}
+                    title={tip(
+                      'Create parallel or concentric geometry at a specified distance or through a point',
+                      ['O', 'OFFSET'],
+                    )}
                     onClick={() => props.onActivateTool('offset')}
                   >
                     {Icons.offset} Offset

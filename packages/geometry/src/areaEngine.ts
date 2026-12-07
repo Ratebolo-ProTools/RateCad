@@ -294,6 +294,107 @@ export function arcSignedAreaContribution(
  * Closed region formed by a CCW-stored arc and a closing polyline path
  * from the arc end back to the arc start (path may be a single chord).
  */
+/**
+ * Exact closed contour area from alternating LINE/ARC pieces (e.g. OFFSETGAPTYPE=1).
+ * Each piece is either a straight segment or a CCW-stored circular arc traversed
+ * in the contour walk direction.
+ */
+export function areaFromLineArcLoop(
+  pieces: Array<
+    | { kind: 'line'; a: Vec2; b: Vec2; sourceId?: EntityId }
+    | {
+        kind: 'arc';
+        center: Vec2;
+        radius: number;
+        startAngle: number;
+        endAngle: number;
+        /** true when walking from geometric startAngle toward endAngle (CCW). */
+        forward: boolean;
+        sourceId?: EntityId;
+      }
+  >,
+  sourceObjectIds: EntityId[] = [],
+): AreaComputation {
+  if (pieces.length < 2) {
+    return {
+      ok: false,
+      reason: 'Line/arc contour needs at least two pieces',
+      code: 'open',
+    };
+  }
+  let signed = 0;
+  let perimeter = 0;
+  const outer: Vec2[] = [];
+  const ids = [...sourceObjectIds];
+
+  for (const piece of pieces) {
+    if (piece.sourceId && !ids.includes(piece.sourceId)) ids.push(piece.sourceId);
+    if (piece.kind === 'line') {
+      signed += (piece.a.x * piece.b.y - piece.b.x * piece.a.y) / 2;
+      perimeter += distance(piece.a, piece.b);
+      if (!outer.length) outer.push({ ...piece.a });
+      outer.push({ ...piece.b });
+      continue;
+    }
+    const sweep = ((piece.endAngle - piece.startAngle) % (Math.PI * 2) + Math.PI * 2) %
+      (Math.PI * 2);
+    const usedSweep = sweep === 0 ? Math.PI * 2 : sweep;
+    if (!(usedSweep > 1e-12) || usedSweep >= Math.PI * 2 - 1e-9) {
+      return {
+        ok: false,
+        reason: 'Degenerate arc in line/arc contour',
+        code: 'degenerate',
+      };
+    }
+    const contrib = arcSignedAreaContribution(
+      piece.center,
+      piece.radius,
+      piece.startAngle,
+      piece.endAngle,
+    );
+    signed += piece.forward ? contrib : -contrib;
+    perimeter += circularArcLength(piece.radius, usedSweep);
+    const steps = Math.max(8, Math.ceil((usedSweep / (Math.PI * 2)) * 32));
+    for (let i = 0; i <= steps; i += 1) {
+      const t = piece.forward
+        ? piece.startAngle + (usedSweep * i) / steps
+        : piece.endAngle - (usedSweep * i) / steps;
+      const p = {
+        x: piece.center.x + piece.radius * Math.cos(t),
+        y: piece.center.y + piece.radius * Math.sin(t),
+      };
+      if (!outer.length) {
+        outer.push(p);
+      } else {
+        const last = outer[outer.length - 1]!;
+        if (Math.hypot(last.x - p.x, last.y - p.y) > 1e-9) outer.push(p);
+      }
+    }
+  }
+
+  const area = Math.abs(signed);
+  if (!(area > 1e-12)) {
+    return {
+      ok: false,
+      reason: 'Degenerate line/arc boundary — area is zero',
+      code: 'degenerate',
+    };
+  }
+  return {
+    ok: true,
+    area,
+    perimeter,
+    outer,
+    holes: [],
+    outerArea: area,
+    holesArea: 0,
+    calculationMethod: 'boundary',
+    sourceObjectIds: ids,
+    warnings: [],
+    perimeterKind: 'boundary-sum',
+  };
+}
+
 export function areaFromArcClosedByPath(
   center: Vec2,
   radius: number,

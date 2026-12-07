@@ -302,6 +302,8 @@ export {
   offsetLineEntity,
   offsetPolylineEntity,
   offsetRectangleEntity,
+  offsetCircleEntity,
+  offsetArcEntity,
   offsetSidePoint,
   rectangleBoundaryDistance,
   rectangleBounds,
@@ -314,6 +316,24 @@ export {
   trimPolylineEntity,
   trimRemovalPreview,
 } from './cadOps.js';
+
+export type {
+  OffsetComputeResult,
+  OffsetDiagnostics,
+  OffsetGapType,
+  OffsetLayerPolicy,
+  OffsetMode,
+  OffsetRequest,
+} from './offsetEngine.js';
+export {
+  OFFSET_MITER_LIMIT,
+  computeOffset,
+  isSupportedOffsetSource,
+  offsetEntityEnhanced,
+  offsetWallEntity,
+  resolveThroughDistance,
+  signedLineDistance,
+} from './offsetEngine.js';
 
 export type {
   CurveInterval,
@@ -388,6 +408,7 @@ export {
   addAreaEntry,
   arcSignedAreaContribution,
   areaFromArcClosedByPath,
+  areaFromLineArcLoop,
   areaFromCircle,
   areaFromEntity,
   areaFromOrientedRectangle,

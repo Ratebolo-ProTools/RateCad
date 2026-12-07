@@ -84,6 +84,7 @@ describe('phase 3A object identification', () => {
     applyPreparedDraw(bus, drawn.prepared, 'MODEL_SPACE');
     const before = structuredClone(bus.getDocument().entities[0]);
     const selected = setSelection(bus.getDocument(), [before!.id]);
+    bus.getDocument().selection = [before!.id];
     const preview = previewDrawPrompt(
       'Offset the selected rectangle inward by 9 inches',
       { document: selected, workspaceMode: 'MODEL_SPACE' },
@@ -91,16 +92,18 @@ describe('phase 3A object identification', () => {
     expect(preview.ok).toBe(true);
     if (!preview.ok) return;
     expect(preview.prepared.kind).toBe('modify');
-    expect(preview.prepared.canApply).toBe(false);
+    expect(preview.prepared.canApply).toBe(true);
     if (preview.prepared.kind !== 'modify') return;
     expect(preview.prepared.operation).toBe('offset');
     expect(preview.prepared.entities[0]?.id).toBe(before!.id);
     expect(preview.prepared.summary).toMatch(/OFFSET/);
     expect(preview.prepared.summary).toMatch(/inward/i);
-    const applied = applyPreparedDraw(bus, preview.prepared, 'MODEL_SPACE');
-    expect(applied.ok).toBe(false);
+    // Preview must not mutate until Apply.
     expect(bus.getDocument().entities).toHaveLength(1);
     expect(bus.getDocument().entities[0]).toEqual(before);
+    const applied = applyPreparedDraw(bus, preview.prepared, 'MODEL_SPACE');
+    expect(applied.ok).toBe(true);
+    expect(bus.getDocument().entities).toHaveLength(2);
   });
 
   it('does not describe offset as a rectangle size error', () => {

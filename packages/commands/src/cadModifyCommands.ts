@@ -1,7 +1,10 @@
 import {
   addEntity,
   createEntityId,
+  findRoomsUsingWalls,
   getEntity,
+  getHostedByWall,
+  getLayer,
   removeEntities,
   replaceEntity,
   type DrawingDocument,
@@ -12,6 +15,7 @@ import {
   type WallEntity,
 } from '@ratecad/core';
 import {
+  computeOffset,
   extendEntityMulti,
   mirrorEntity,
   offsetEntity,
@@ -21,6 +25,8 @@ import {
   validateEntityGeometry,
   validateFilletResult,
   type FilletComputeResult,
+  type OffsetGapType,
+  type OffsetLayerPolicy,
 } from '@ratecad/geometry';
 import type { Command } from './bus.js';
 import {
@@ -183,35 +189,154 @@ export class ExtendEntityCommand implements Command {
   }
 }
 
+export interface OffsetEntityCommandOptions {
+  mode?: 'distance' | 'through';
+  gapType?: OffsetGapType;
+  layerPolicy?: OffsetLayerPolicy;
+  currentLayerId?: string;
+  eraseSource?: boolean;
+  sourcePick?: Vec2;
+  entityIds?: EntityId[];
+}
+
+/**
+ * Pre-commit OFFSET safety. Throws so CommandBus never records a partial
+ * transaction (execute must fail before mutating / before undo push).
+ */
+export function assertOffsetCommitAllowed(
+  doc: DrawingDocument,
+  sourceId: EntityId,
+  created: Entity[],
+  eraseSource: boolean,
+): void {
+  for (const entity of created) {
+    const layer = getLayer(doc, entity.layerId);
+    if (layer?.locked) {
+      throw new Error('Cannot OFFSET onto a locked layer');
+    }
+  }
+
+  if (!eraseSource) return;
+
+  const source = getEntity(doc, sourceId);
+  if (!source) {
+    throw new Error('Cannot Erase Source: source entity is missing');
+  }
+
+  if (source.type === 'wall') {
+    const hosted = getHostedByWall(doc, source.id);
+    if (hosted.length > 0) {
+      throw new Error(
+        'Cannot Erase Source: wall hosts door/window openings. Hosted objects are not cloned or orphaned.',
+      );
+    }
+    const rooms = findRoomsUsingWalls(doc, [source.id]);
+    if (rooms.length > 0) {
+      throw new Error(
+        'Cannot Erase Source: wall is part of a room boundary',
+      );
+    }
+  }
+
+  for (const entity of doc.entities) {
+    if (entity.type !== 'dimension') continue;
+    const raw = entity.metadata?.modelDimension;
+    if (!raw || typeof raw !== 'object') continue;
+    const binding = raw as { entityId?: unknown; secondEntityId?: unknown };
+    if (
+      binding.entityId === sourceId ||
+      binding.secondEntityId === sourceId
+    ) {
+      throw new Error(
+        'Cannot Erase Source: entity is referenced by a dimension. Dimensions are not silently rebound.',
+      );
+    }
+  }
+}
+
+/**
+ * Atomic OFFSET: create one or more offset entities; optionally erase source.
+ * One command = one undoable transaction.
+ */
 export class OffsetEntityCommand implements Command {
   readonly name = 'OffsetEntity';
-  private readonly created: Entity;
+  private readonly created: Entity[] = [];
+  private readonly erased: Entity | null = null;
+  private readonly sourceId: EntityId;
 
   constructor(
     source: Entity,
     distanceValue: number,
     sidePoint: Vec2,
     entityId?: EntityId,
+    options: OffsetEntityCommandOptions = {},
   ) {
-    const id = entityId ?? createEntityId(prefixFor(source.type));
-    const result = offsetEntity(source, distanceValue, sidePoint, id);
-    if (!result.ok || result.entities.length !== 1) {
-      throw new Error(result.ok ? 'Offset failed' : result.reason);
+    this.sourceId = source.id;
+    const mode = options.mode ?? 'distance';
+    const ids =
+      options.entityIds ??
+      (entityId
+        ? [entityId]
+        : undefined);
+    const generatedIds =
+      ids ??
+      Array.from({ length: 16 }, (_, i) =>
+        createEntityId(i === 0 ? prefixFor(source.type) : 'offset'),
+      );
+    const result = computeOffset({
+      source,
+      mode,
+      distance: mode === 'distance' ? Math.abs(distanceValue) : undefined,
+      sideOrThroughPoint: sidePoint,
+      sourcePick: options.sourcePick,
+      gapType: options.gapType ?? 0,
+      layerPolicy: options.layerPolicy ?? 'source',
+      currentLayerId: options.currentLayerId,
+      eraseSource: options.eraseSource === true,
+      newIds: generatedIds,
+    });
+    if (!result.ok) {
+      throw new Error(result.reason);
     }
-    this.created = structuredClone(result.entities[0]!);
+    // Legacy single-id path: if caller passed entityId and got one entity, fine.
+    // If multiple entities, use generated ids from computeOffset.
+    this.created = result.entities.map((e) => structuredClone(e));
+    if (result.eraseSource) {
+      this.erased = structuredClone(source);
+    }
   }
 
   getCreatedId(): EntityId {
-    return this.created.id;
+    return this.created[0]!.id;
+  }
+
+  getCreatedIds(): EntityId[] {
+    return this.created.map((e) => e.id);
   }
 
   execute(doc: DrawingDocument): DrawingDocument {
-    if (getEntity(doc, this.created.id)) return doc;
-    return addEntity(doc, structuredClone(this.created));
+    assertOffsetCommitAllowed(doc, this.sourceId, this.created, this.erased != null);
+    let next = doc;
+    for (const entity of this.created) {
+      if (!getEntity(next, entity.id)) {
+        next = addEntity(next, structuredClone(entity));
+      }
+    }
+    if (this.erased) {
+      next = removeEntities(next, [this.sourceId]);
+    }
+    return next;
   }
 
   undo(doc: DrawingDocument): DrawingDocument {
-    return removeEntities(doc, [this.created.id]);
+    let next = removeEntities(
+      doc,
+      this.created.map((e) => e.id),
+    );
+    if (this.erased && !getEntity(next, this.sourceId)) {
+      next = addEntity(next, structuredClone(this.erased));
+    }
+    return next;
   }
 }
 

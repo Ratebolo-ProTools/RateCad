@@ -6331,6 +6331,101 @@ export function App() {
               </button>
             </>
           ) : null}
+          {engineUi?.commandName === 'OFFSET' ? (
+            <>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-through"
+                title="OFFSET Through point"
+                onClick={() => {
+                  engineRef.current?.setBuffer('T');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Through
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-multiple"
+                title="OFFSET Multiple"
+                onClick={() => {
+                  engineRef.current?.setBuffer('M');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Multiple
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-erase"
+                title="OFFSET Erase Source"
+                onClick={() => {
+                  engineRef.current?.setBuffer('E');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Erase
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-layer"
+                title="OFFSET Layer"
+                onClick={() => {
+                  engineRef.current?.setBuffer('L');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Layer
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-gap"
+                title="OFFSETGAPTYPE corner treatment"
+                onClick={() => {
+                  engineRef.current?.setBuffer('G');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Gap
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-undo"
+                title="Undo last OFFSET in this command"
+                onClick={() => {
+                  engineRef.current?.setBuffer('U');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-offset-exit"
+                title="Exit OFFSET"
+                onClick={() => {
+                  engineRef.current?.setBuffer('EXIT');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Exit
+              </button>
+            </>
+          ) : null}
         </div>
         <div className="status-right">
           <span>

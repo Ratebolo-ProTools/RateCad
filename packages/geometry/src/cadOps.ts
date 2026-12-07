@@ -17,8 +17,11 @@ import {
   scalePoint,
 } from './intersect.js';
 import { add, distance, scale, sub } from './math.js';
-import { angleOf, angleOnArc, normalizeAngle } from './arc.js';
+import { angleOf, angleOnArc, arcEndpoints, normalizeAngle } from './arc.js';
 import {
+  nativeArcDrawnConsistent,
+  readNativeArcDrawn,
+  stripNativeArcDrawn,
   syncArcPolylineMetadata,
   syncNativeArcDrawnMetadata,
 } from './arcMetadata.js';
@@ -706,6 +709,88 @@ export function offsetRectangleEntity(
   ]);
 }
 
+export function offsetCircleEntity(
+  circle: Extract<Entity, { type: 'circle' }>,
+  distanceValue: number,
+  sidePoint: Vec2,
+  newId: Entity['id'],
+): ModifyResult {
+  if (!(Math.abs(distanceValue) > EPS) || !Number.isFinite(distanceValue)) {
+    return fail('Invalid offset distance');
+  }
+  const d = Math.abs(distanceValue);
+  const { center, radius } = circle.geometry;
+  if (!(radius > EPS)) return fail('Invalid circle radius');
+  const outward = distance(center, sidePoint) >= radius;
+  const rNew = outward ? radius + d : radius - d;
+  if (!(rNew > EPS)) return fail('Inward circle OFFSET collapses radius');
+  return ok([
+    {
+      ...circle,
+      id: newId,
+      geometry: { center: { ...center }, radius: rNew },
+    },
+  ]);
+}
+
+export function offsetArcEntity(
+  arc: Extract<Entity, { type: 'arc' }>,
+  distanceValue: number,
+  sidePoint: Vec2,
+  newId: Entity['id'],
+): ModifyResult {
+  if (!(Math.abs(distanceValue) > EPS) || !Number.isFinite(distanceValue)) {
+    return fail('Invalid offset distance');
+  }
+  const d = Math.abs(distanceValue);
+  const { center, radius, startAngle, endAngle } = arc.geometry;
+  if (!(radius > EPS)) return fail('Invalid arc radius');
+  const outward = distance(center, sidePoint) >= radius;
+  const rNew = outward ? radius + d : radius - d;
+  if (!(rNew > EPS)) return fail('Inward arc OFFSET collapses radius');
+  let next: Entity = {
+    ...arc,
+    id: newId,
+    geometry: {
+      center: { ...center },
+      radius: rNew,
+      startAngle,
+      endAngle,
+    },
+  };
+  const scaleFromCenter = (p: Vec2): Vec2 | null => {
+    const v = sub(p, center);
+    const len = Math.hypot(v.x, v.y);
+    if (!(len > EPS)) return null;
+    return add(center, scale(v, rNew / len));
+  };
+  if (readNativeArcDrawn(arc) && nativeArcDrawnConsistent(arc)) {
+    next = syncNativeArcDrawnMetadata(next, {
+      mapPoint: scaleFromCenter,
+      angleDelta: 0,
+      radiusScale: rNew / radius,
+    });
+  } else if (readNativeArcDrawn(arc)) {
+    next = stripNativeArcDrawn(next);
+  } else {
+    const ends = arcEndpoints(center, rNew, startAngle, endAngle);
+    next = {
+      ...next,
+      metadata: {
+        ...(typeof next.metadata === 'object' && next.metadata
+          ? (next.metadata as Record<string, unknown>)
+          : {}),
+        arcDrawn: {
+          from: { ...ends.start },
+          to: { ...ends.end },
+          drawnCcw: true,
+        },
+      },
+    };
+  }
+  return ok([next]);
+}
+
 export function offsetEntity(
   entity: Entity,
   distanceValue: number,
@@ -720,7 +805,9 @@ export function offsetEntity(
     case 'rectangle':
       return offsetRectangleEntity(entity, distanceValue, sidePoint, newId);
     case 'circle':
+      return offsetCircleEntity(entity, distanceValue, sidePoint, newId);
     case 'arc':
+      return offsetArcEntity(entity, distanceValue, sidePoint, newId);
     case 'dimension':
     case 'text':
     case 'leader':

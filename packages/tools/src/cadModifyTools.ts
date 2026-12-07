@@ -25,8 +25,8 @@ import {
   distance,
   extendEntityMulti,
   formatLength,
+  computeOffset,
   mirrorEntity,
-  offsetEntity,
   offsetSidePoint,
   parseAngleDegrees,
   parsePositiveScale,
@@ -625,7 +625,15 @@ export function handleOffsetPointerDown(
   }
 
   try {
-    bus.execute(new OffsetEntityCommand(source, request.distance, request.sidePoint));
+    bus.execute(
+      new OffsetEntityCommand(source, request.distance, request.sidePoint, undefined, {
+        mode: 'distance',
+        gapType: 0,
+        layerPolicy: 'source',
+        eraseSource: false,
+        sourcePick: request.sidePoint,
+      }),
+    );
   } catch (err) {
     return {
       ...session,
@@ -677,12 +685,16 @@ export function handleOffsetPointerMove(
   if (!(request.distance > 1e-9)) {
     return { ...session, lastSnap: snap, previewEntities: null };
   }
-  const result = offsetEntity(
+  const result = computeOffset({
     source,
-    request.distance,
-    request.sidePoint,
-    createEntityId('preview'),
-  );
+    mode: 'distance',
+    distance: request.distance,
+    sideOrThroughPoint: request.sidePoint,
+    gapType: 0,
+    layerPolicy: 'source',
+    eraseSource: false,
+    newIds: [createEntityId('preview')],
+  });
   if (!result.ok) {
     return {
       ...session,

@@ -34,6 +34,7 @@ export {
   FilletEntitiesCommand,
   MirrorEntitiesCommand,
   OffsetEntityCommand,
+  assertOffsetCommitAllowed,
   RotateEntitiesCommand,
   ScaleEntitiesCommand,
   TrimEntityCommand,

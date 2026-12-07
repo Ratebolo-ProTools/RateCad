@@ -6,6 +6,7 @@ import { eraseCommand } from './commands/erase.js';
 import { lineCommand } from './commands/line.js';
 import { copyCommand, moveCommand } from './commands/moveCopy.js';
 import { stretchCommand } from './commands/stretch.js';
+import { offsetCommand } from './commands/offset.js';
 import { rectangleCommand } from './commands/rectangle.js';
 import { trimCommand } from './commands/trim.js';
 import { extendCommand } from './commands/extend.js';
@@ -90,6 +91,7 @@ export function createDefaultEngineRegistry(): CadEngineRegistry {
     moveCommand,
     copyCommand,
     stretchCommand,
+    offsetCommand,
     areaCommand,
     eraseCommand,
     trimCommand,
@@ -113,10 +115,6 @@ export function createDefaultEngineRegistry(): CadEngineRegistry {
     toolBridge('polyline', 'POLYLINE', ['PL', 'PLINE'], 'polyline', 'Draw a polyline', {
       category: 'Draw',
       keywords: ['polyline', 'pline', 'path', 'arc'],
-    }),
-    toolBridge('offset', 'OFFSET', ['O'], 'offset', 'Offset objects', {
-      category: 'Modify',
-      keywords: ['offset', 'parallel'],
     }),
     toolBridge('mirror', 'MIRROR', ['MI'], 'mirror', 'Mirror objects', {
       category: 'Modify',
