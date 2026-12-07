@@ -115,10 +115,14 @@ export function AiPromptPanel({
       pushHistory(prepared.prompt, 'rejected', result.error);
       return;
     }
+    const notice =
+      prepared.kind === 'modify'
+        ? 'Applied. One Undo removes this STRETCH.'
+        : 'Applied. One Undo removes this drawing.';
     pushHistory(prepared.prompt, 'applied', prepared.summary);
     setPrepared(null);
     setError(null);
-    setNotice('Applied. One Undo removes this drawing.');
+    setNotice(notice);
   };
 
   const applyReady = prepared?.canApply === true;
@@ -149,8 +153,8 @@ export function AiPromptPanel({
         </button>
       </div>
       <p className="ai-lead">
-        Preview a drawing, then apply it. A modification preview names the
-        object and does not change the drawing.
+        Preview a drawing or STRETCH, then apply it. Other modification
+        previews identify the object only and do not change the drawing.
       </p>
       <div className="ai-units" data-testid="ai-units">
         Units: {unitsLabel}

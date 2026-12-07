@@ -5,6 +5,7 @@ import { circleCommand } from './commands/circle.js';
 import { eraseCommand } from './commands/erase.js';
 import { lineCommand } from './commands/line.js';
 import { copyCommand, moveCommand } from './commands/moveCopy.js';
+import { stretchCommand } from './commands/stretch.js';
 import { rectangleCommand } from './commands/rectangle.js';
 import { trimCommand } from './commands/trim.js';
 import { extendCommand } from './commands/extend.js';
@@ -88,6 +89,7 @@ export function createDefaultEngineRegistry(): CadEngineRegistry {
     arcCommand,
     moveCommand,
     copyCommand,
+    stretchCommand,
     areaCommand,
     eraseCommand,
     trimCommand,

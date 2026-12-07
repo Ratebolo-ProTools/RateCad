@@ -3,6 +3,7 @@ import type { DrawingDocument, WorkspaceMode } from '@ratecad/core';
 import { compileDrawIntent, type CompiledDraw, type DrawCompileContext } from './compileDrawIntent.js';
 import type { ParsedDrawPrompt } from './drawingIntent.js';
 import {
+  applyPreparedStretch,
   classifyCadPrompt,
   previewModifyPrompt,
   type PreparedModify,
@@ -60,7 +61,7 @@ export function previewDrawPrompt(
 }
 
 /**
- * Re-check layer and model space, then commit the prepared batch.
+ * Re-check layer and model space, then commit the prepared batch / stretch.
  * A thrown command leaves the bus document unchanged.
  */
 export function applyPreparedDraw(
@@ -68,12 +69,15 @@ export function applyPreparedDraw(
   prepared: PreparedPrompt,
   workspaceMode: WorkspaceMode,
 ): ApplyDrawResult {
-  if (prepared.kind !== 'draw') {
-    return {
-      ok: false,
-      error:
-        'This preview only identifies an object and an operation. It does not change the drawing.',
-    };
+  if (prepared.kind === 'modify') {
+    if (!prepared.canApply || prepared.operation !== 'stretch') {
+      return {
+        ok: false,
+        error:
+          'This preview only identifies an object and an operation. It does not change the drawing.',
+      };
+    }
+    return applyPreparedStretch(bus, prepared, workspaceMode);
   }
   if (workspaceMode !== 'MODEL_SPACE') {
     return {

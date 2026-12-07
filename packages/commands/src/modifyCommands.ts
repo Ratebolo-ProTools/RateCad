@@ -16,10 +16,11 @@ import {
   type WindowEntity,
 } from '@ratecad/core';
 import {
-  applyGripEdit,
+  applyStretch,
   clampHostedPosition,
   cloneEntityWithNewId,
   doorLayout,
+  isZeroDisplacement,
   projectOntoWall,
   recalculateRoomFromDocument,
   translateEntity,
@@ -27,7 +28,9 @@ import {
   validateEntityGeometry,
   wallLength,
   windowLayout,
+  applyGripEdit,
   type GripEditTarget,
+  type StretchTarget,
 } from '@ratecad/geometry';
 import type { Command } from './bus.js';
 
@@ -457,5 +460,118 @@ export class CopyEntitiesCommand implements Command {
         updatedAt: new Date().toISOString(),
       },
     };
+  }
+}
+
+/**
+ * Atomic STRETCH: replace stretched entities and refresh rooms when walls move.
+ * Zero displacement is a no-op constructor that executes/undoes without changes.
+ */
+export class StretchEntitiesCommand implements Command {
+  readonly name = 'StretchEntities';
+  private readonly before: Entity[] = [];
+  private readonly after: Entity[] = [];
+  private roomsBefore: RoomEntity[] = [];
+  private roomsAfter: RoomEntity[] = [];
+  private brokenRoomIds: EntityId[] = [];
+  readonly skipped: Array<{ entityId: EntityId; reason: string }> = [];
+  readonly isNoOp: boolean;
+
+  constructor(
+    snapshot: Entity[],
+    targets: StretchTarget[],
+    delta: Vec2,
+    contextEntities: Entity[] = snapshot,
+  ) {
+    if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y)) {
+      throw new Error('Invalid stretch displacement');
+    }
+    this.isNoOp = isZeroDisplacement(delta) || targets.length === 0;
+    if (this.isNoOp) return;
+
+    const result = applyStretch(snapshot, targets, delta);
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    this.skipped.push(...result.skipped);
+    const afterById = new Map(result.entities.map((e) => [e.id, e]));
+    for (const id of result.affectedIds) {
+      const before = snapshot.find((e) => e.id === id);
+      const after = afterById.get(id);
+      if (!before || !after) continue;
+      this.before.push(structuredClone(before));
+      this.after.push(structuredClone(after));
+    }
+
+    const movedWallIds = this.after
+      .filter((e): e is WallEntity => e.type === 'wall')
+      .map((w) => w.id);
+    if (movedWallIds.length > 0) {
+      const entitiesAfter = contextEntities.map((e) => afterById.get(e.id) ?? e);
+      const wallsAfter = new Map(
+        entitiesAfter
+          .filter((e): e is WallEntity => e.type === 'wall')
+          .map((w) => [w.id, w]),
+      );
+      for (const entity of entitiesAfter) {
+        if (entity.type !== 'door' && entity.type !== 'window') continue;
+        const host = wallsAfter.get(entity.geometry.hostWallId);
+        if (!host) continue;
+        if (!movedWallIds.includes(host.id)) continue;
+        const len = wallLength(host);
+        if (entity.geometry.width > len + 1e-9) {
+          throw new Error(
+            `Cannot stretch: ${entity.type} opening (${entity.geometry.width}) does not fit shortened wall (${len})`,
+          );
+        }
+        // Keep opening on host; clamp parametric position after length change
+        const clamped = clampHostedPosition(
+          len,
+          entity.geometry.width,
+          entity.geometry.position,
+        );
+        if (Math.abs(clamped - entity.geometry.position) > 1e-12) {
+          const adjusted =
+            entity.type === 'door'
+              ? {
+                  ...entity,
+                  geometry: { ...entity.geometry, position: clamped },
+                }
+              : {
+                  ...entity,
+                  geometry: { ...entity.geometry, position: clamped },
+                };
+          this.before.push(structuredClone(entity));
+          this.after.push(structuredClone(adjusted));
+          afterById.set(entity.id, adjusted);
+        }
+      }
+      const plan = planRoomRefresh(
+        contextEntities,
+        entitiesAfter.map((e) => afterById.get(e.id) ?? e),
+        movedWallIds,
+      );
+      this.roomsBefore = plan.roomsBefore;
+      this.roomsAfter = plan.roomsAfter;
+      this.brokenRoomIds = plan.brokenIds;
+    }
+  }
+
+  execute(doc: DrawingDocument): DrawingDocument {
+    if (this.isNoOp || this.after.length === 0) return doc;
+    let next = doc;
+    for (const entity of this.after) {
+      next = replaceEntity(next, structuredClone(entity));
+    }
+    return applyRoomRefreshPlan(next, this.roomsAfter, this.brokenRoomIds);
+  }
+
+  undo(doc: DrawingDocument): DrawingDocument {
+    if (this.isNoOp || this.before.length === 0) return doc;
+    let next = doc;
+    for (const entity of this.before) {
+      next = replaceEntity(next, structuredClone(entity));
+    }
+    return restoreRoomsBefore(next, this.roomsBefore, this.brokenRoomIds);
   }
 }

@@ -20,6 +20,7 @@ export type ToolId =
   | 'pan'
   | 'move'
   | 'copy'
+  | 'stretch'
   | 'trim'
   | 'extend'
   | 'fillet'
@@ -157,6 +158,8 @@ export function toolStatus(tool: ToolId, dimKind: DimensionKind = 'aligned'): st
       return 'Move: select objects, then specify base point';
     case 'copy':
       return 'Copy: select objects, then specify base point';
+    case 'stretch':
+      return 'Stretch: select by crossing-window, then specify displacement';
     case 'trim':
       return 'Trim: select object to trim (Quick) or cutting edge (Standard)';
     case 'fillet':

@@ -27,6 +27,7 @@ export {
   MoveEntitiesCommand,
   MoveEntityGripCommand,
   ReplaceEntityCommand,
+  StretchEntitiesCommand,
 } from './modifyCommands.js';
 export {
   ExtendEntityCommand,

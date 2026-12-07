@@ -88,6 +88,36 @@ export {
 } from './transform.js';
 
 export type {
+  DefiningPoint,
+  StretchApplyErr,
+  StretchApplyOk,
+  StretchApplyResult,
+  StretchClassification,
+  StretchPointKey,
+  StretchRegion,
+  StretchTarget,
+  StretchTargetMode,
+} from './stretchEngine.js';
+export {
+  STRETCH_POINT_TOL,
+  accumulateRegionTargets,
+  accumulateWindowTargets,
+  applyStretch,
+  classifyEntityForStretch,
+  entityIntersectsStretchRegion,
+  getDefiningPoints,
+  isZeroDisplacement,
+  markWholeObjectTargets,
+  mergeStretchTarget,
+  normalizeRect,
+  pointInStretchRegion,
+  rectangleCorners,
+  removeStretchTargets,
+  stretchChangedEntities,
+  validateCrossingPolygon,
+} from './stretchEngine.js';
+
+export type {
   DimensionDraft,
   HoverMeasurement,
   LinearDimMode,

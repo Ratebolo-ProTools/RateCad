@@ -194,17 +194,43 @@ describe('phase 3A object identification', () => {
     expect(bus.getDocument().entities).toHaveLength(3);
   });
 
-  it('rejects an unsupported modification without creating geometry', () => {
+  it('previews STRETCH when selection, distance, and direction are clear', () => {
     const bus = new CommandBus(modelDoc());
-    const preview = previewDrawPrompt('Stretch the selected line by 2 ft', {
-      document: bus.getDocument(),
+    bus.execute(new CreateLineCommand({ x: 0, y: 0 }, { x: 10, y: 0 }));
+    const line = bus.getDocument().entities.find((e) => e.type === 'line');
+    expect(line).toBeTruthy();
+    if (!line) return;
+    const selected = setSelection(bus.getDocument(), [line.id]);
+    // Keep bus document selection aligned with preview document for apply.
+    bus.getDocument().selection = [line.id];
+    const preview = previewDrawPrompt(
+      'Stretch the selected line 2 ft to the right',
+      {
+        document: selected,
+        workspaceMode: 'MODEL_SPACE',
+      },
+    );
+    expect(preview.ok).toBe(true);
+    if (!preview.ok || preview.prepared.kind !== 'modify') return;
+    expect(preview.prepared.operation).toBe('stretch');
+    expect(preview.prepared.canApply).toBe(true);
+    expect(preview.prepared.summary).toMatch(/STRETCH/);
+    expect(bus.canUndo()).toBe(true); // line create only — preview did not apply
+  });
+
+  it('rejects STRETCH without a clear distance or direction', () => {
+    const bus = new CommandBus(modelDoc());
+    bus.execute(new CreateLineCommand({ x: 0, y: 0 }, { x: 10, y: 0 }));
+    const line = bus.getDocument().entities.find((e) => e.type === 'line')!;
+    const selected = setSelection(bus.getDocument(), [line.id]);
+    const preview = previewDrawPrompt('Stretch the selected line', {
+      document: selected,
       workspaceMode: 'MODEL_SPACE',
     });
     expect(preview.ok).toBe(false);
     if (preview.ok) return;
     expect(preview.error).toMatch(/STRETCH/);
     expect(preview.error).toMatch(/No geometry was created/);
-    expect(bus.canUndo()).toBe(false);
   });
 });
 

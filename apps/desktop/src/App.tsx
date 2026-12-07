@@ -6275,6 +6275,62 @@ export function App() {
               {arcPreferCw === true ? 'CW' : 'CCW'}
             </button>
           ) : null}
+          {engineUi?.commandName === 'STRETCH' ? (
+            <>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-stretch-crossing"
+                title="STRETCH Crossing window"
+                onClick={() => {
+                  engineRef.current?.setBuffer('C');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Crossing
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-stretch-cpolygon"
+                title="STRETCH Crossing Polygon"
+                onClick={() => {
+                  engineRef.current?.setBuffer('CP');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                CPolygon
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-stretch-done"
+                title="Finish STRETCH selection"
+                onClick={() => {
+                  engineRef.current?.setBuffer('');
+                  engineRef.current?.confirm('enter');
+                  refreshEngineUi();
+                }}
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                className="status-toggle"
+                data-testid="status-stretch-cancel"
+                title="Cancel STRETCH"
+                onClick={() => {
+                  engineRef.current?.cancel(true);
+                  activateToolOnly('select');
+                  refreshEngineUi();
+                }}
+              >
+                Cancel
+              </button>
+            </>
+          ) : null}
         </div>
         <div className="status-right">
           <span>

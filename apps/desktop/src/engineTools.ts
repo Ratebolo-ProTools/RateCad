@@ -12,6 +12,7 @@ export const ENGINE_TOOLS: ReadonlySet<ToolId> = new Set([
   'arc',
   'move',
   'copy',
+  'stretch',
   'trim',
   'fillet',
   'extend',

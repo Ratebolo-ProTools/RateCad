@@ -674,11 +674,13 @@ export {
 } from './executeDrawPrompt.js';
 export { describeEntity, describeSelection } from './entitySummary.js';
 export {
+  applyPreparedStretch,
   classifyCadPrompt,
   previewModifyPrompt,
   MODIFY_OPERATIONS,
   type ModifyOperation,
   type PreparedModify,
+  type PreparedStretchPayload,
 } from './modifyPreview.js';
 
 export function proposeAiPropertyCommand(text: string): {

@@ -1019,9 +1019,14 @@ export function Ribbon(props: RibbonProps) {
                   </button>
                   <button
                     type="button"
-                    className="ribbon-large"
-                    disabled
-                    title="Stretch — not yet implemented"
+                    className={`ribbon-large${isActive('stretch') ? ' active' : ''}`}
+                    data-testid="tool-stretch"
+                    title={tip(
+                      'Stretch',
+                      ['S', 'STRETCH'],
+                      'Stretch selected vertices and endpoints using crossing selection.',
+                    )}
+                    onClick={() => props.onActivateTool('stretch')}
                   >
                     {Icons.stretch}
                     <span>Stretch</span>
