@@ -24,6 +24,7 @@ export type ToolId =
   | 'trim'
   | 'extend'
   | 'fillet'
+  | 'chamfer'
   | 'offset'
   | 'mirror'
   | 'rotate'
@@ -164,6 +165,8 @@ export function toolStatus(tool: ToolId, dimKind: DimensionKind = 'aligned'): st
       return 'Trim: select object to trim (Quick) or cutting edge (Standard)';
     case 'fillet':
       return 'Fillet: select first object (R=radius)';
+    case 'chamfer':
+      return 'Chamfer: select first line (D/A=distances or angle)';
     case 'extend':
       return 'Extend: select boundary edge';
     case 'offset':

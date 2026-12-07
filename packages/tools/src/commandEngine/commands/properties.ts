@@ -158,7 +158,9 @@ export const propertiesCommand: CadEngineCommand = {
 export const chpropCommand: CadEngineCommand = {
   id: 'chprop',
   name: 'CHPROP',
-  aliases: ['CHPROP', 'CHANGEPROP'],
+  // Keep CHPROP only — CHANGEPROP prefix-matched "CHA" and stole autocomplete
+  // from CHAMFER when users typed the AutoCAD chamfer alias.
+  aliases: ['CHPROP'],
   description: 'Change properties of selected objects',
   tool: 'select',
   category: 'Modify',

@@ -15,6 +15,7 @@ export const ENGINE_TOOLS: ReadonlySet<ToolId> = new Set([
   'stretch',
   'trim',
   'fillet',
+  'chamfer',
   'extend',
   'offset',
   'mirror',

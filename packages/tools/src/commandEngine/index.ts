@@ -10,6 +10,7 @@ import { offsetCommand } from './commands/offset.js';
 import { rectangleCommand } from './commands/rectangle.js';
 import { trimCommand } from './commands/trim.js';
 import { extendCommand } from './commands/extend.js';
+import { chamferCommand } from './commands/chamfer.js';
 import { filletCommand } from './commands/fillet.js';
 import {
   chpropCommand,
@@ -97,6 +98,7 @@ export function createDefaultEngineRegistry(): CadEngineRegistry {
     trimCommand,
     extendCommand,
     filletCommand,
+    chamferCommand,
     propertiesCommand,
     chpropCommand,
     setByLayerCommand,

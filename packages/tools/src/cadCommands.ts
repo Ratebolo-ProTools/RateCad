@@ -155,6 +155,13 @@ export function createDefaultCadCommandRegistry(): CadCommandRegistry {
       tool: 'fillet',
     },
     {
+      id: 'chamfer',
+      name: 'Chamfer',
+      aliases: ['CHA', 'CHAMFER'],
+      description: 'Bevel corners with distance or angle chamfers',
+      tool: 'chamfer',
+    },
+    {
       id: 'properties',
       name: 'Properties',
       aliases: ['PR', 'PROPS', 'PROPERTIES'],

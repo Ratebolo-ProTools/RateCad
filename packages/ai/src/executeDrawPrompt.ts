@@ -3,6 +3,7 @@ import type { DrawingDocument, WorkspaceMode } from '@ratecad/core';
 import { compileDrawIntent, type CompiledDraw, type DrawCompileContext } from './compileDrawIntent.js';
 import type { ParsedDrawPrompt } from './drawingIntent.js';
 import {
+  applyPreparedChamfer,
   applyPreparedOffset,
   applyPreparedStretch,
   classifyCadPrompt,
@@ -83,6 +84,9 @@ export function applyPreparedDraw(
     }
     if (prepared.operation === 'offset') {
       return applyPreparedOffset(bus, prepared, workspaceMode);
+    }
+    if (prepared.operation === 'chamfer') {
+      return applyPreparedChamfer(bus, prepared, workspaceMode);
     }
     return {
       ok: false,

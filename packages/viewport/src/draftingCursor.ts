@@ -99,6 +99,7 @@ const MODIFY_TOOLS = new Set([
   'extend',
   'offset',
   'fillet',
+  'chamfer',
   'erase',
   'matchprop',
   'chprop',
@@ -155,7 +156,8 @@ export function resolveDraftingCursorMode(
     input.activeTool === 'trim' ||
     input.activeTool === 'extend' ||
     input.activeTool === 'erase' ||
-    input.activeTool === 'fillet'
+    input.activeTool === 'fillet' ||
+    input.activeTool === 'chamfer'
   ) {
     return 'pick';
   }

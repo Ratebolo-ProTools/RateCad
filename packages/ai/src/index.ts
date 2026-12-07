@@ -674,6 +674,7 @@ export {
 } from './executeDrawPrompt.js';
 export { describeEntity, describeSelection } from './entitySummary.js';
 export {
+  applyPreparedChamfer,
   applyPreparedOffset,
   applyPreparedStretch,
   classifyCadPrompt,
@@ -681,6 +682,7 @@ export {
   MODIFY_OPERATIONS,
   type ModifyOperation,
   type PreparedModify,
+  type PreparedChamferPayload,
   type PreparedOffsetPayload,
   type PreparedStretchPayload,
 } from './modifyPreview.js';

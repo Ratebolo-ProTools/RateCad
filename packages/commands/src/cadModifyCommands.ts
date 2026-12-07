@@ -23,7 +23,9 @@ import {
   scaleEntity,
   trimEntityMulti,
   validateEntityGeometry,
+  validateChamferResult,
   validateFilletResult,
+  type ChamferComputeResult,
   type FilletComputeResult,
   type OffsetGapType,
   type OffsetLayerPolicy,
@@ -573,6 +575,151 @@ export class ScaleEntitiesCommand implements Command {
 }
 
 /**
+ * Pre-commit CHAMFER safety. Throws before CommandBus records the transaction.
+ */
+export function assertChamferCommitAllowed(
+  doc: DrawingDocument,
+  replacements: Entity[],
+  removedIds: EntityId[],
+  created: Entity[] = [],
+): void {
+  const affectedIds = new Set<EntityId>([
+    ...replacements.map((e) => e.id),
+    ...removedIds,
+  ]);
+
+  for (const entity of [...replacements, ...created]) {
+    const layer = getLayer(doc, entity.layerId);
+    if (layer?.locked) {
+      throw new Error('Cannot CHAMFER: destination layer is locked');
+    }
+  }
+
+  for (const id of affectedIds) {
+    const source = getEntity(doc, id);
+    if (!source || source.type !== 'wall') continue;
+    const hosted = getHostedByWall(doc, source.id);
+    if (hosted.length > 0) {
+      throw new Error(
+        'Cannot CHAMFER: wall hosts door/window openings. Edit or remove hosted objects first.',
+      );
+    }
+  }
+
+  for (const entity of doc.entities) {
+    if (entity.type !== 'dimension') continue;
+    const raw = entity.metadata?.modelDimension;
+    if (!raw || typeof raw !== 'object') continue;
+    const binding = raw as { entityId?: unknown; secondEntityId?: unknown };
+    if (
+      (typeof binding.entityId === 'string' &&
+        affectedIds.has(binding.entityId)) ||
+      (typeof binding.secondEntityId === 'string' &&
+        affectedIds.has(binding.secondEntityId))
+    ) {
+      throw new Error(
+        'Cannot CHAMFER: an entity is referenced by a dimension. Dimensions are not silently rebound.',
+      );
+    }
+  }
+}
+
+/**
+ * Chamfer: one transactional undo unit for replacements, created segments, and removals.
+ * Built from a pre-validated ChamferComputeResult (ChamferEngine).
+ */
+export class ChamferEntitiesCommand implements Command {
+  readonly name = 'ChamferEntities';
+  private readonly beforeById = new Map<EntityId, Entity>();
+  private readonly replacements: Entity[];
+  private readonly created: Entity[];
+  private readonly removedIds: EntityId[];
+  private readonly createdIds: EntityId[] = [];
+
+  constructor(result: ChamferComputeResult, documentEntities: Entity[]) {
+    if (!result.ok) throw new Error(result.reason);
+    if (result.requiresRectangleConversion) {
+      throw new Error(
+        'Rectangle conversion must be confirmed before committing CHAMFER',
+      );
+    }
+    if (!validateChamferResult(result)) {
+      throw new Error('Chamfer produced invalid geometry');
+    }
+    const byId = new Map(documentEntities.map((e) => [e.id, e]));
+    this.replacements = result.replacements.map((e: Entity) => {
+      const prev = byId.get(e.id);
+      if (prev) this.beforeById.set(e.id, structuredClone(prev));
+      const kept = structuredClone(e);
+      if (!validateEntityGeometry(kept)) {
+        throw new Error('Chamfer replacement invalid');
+      }
+      return kept;
+    });
+    this.created = result.created.map((e) => {
+      const id = e.id.includes('#chamfer') || e.id.startsWith('chamfer')
+        ? e.id
+        : createEntityId('chamfer');
+      this.createdIds.push(id);
+      const created = { ...structuredClone(e), id };
+      if (!validateEntityGeometry(created)) {
+        throw new Error('Chamfer segment invalid');
+      }
+      return created;
+    });
+    this.removedIds = [...result.removedIds];
+    for (const id of this.removedIds) {
+      const prev = byId.get(id);
+      if (prev && !this.beforeById.has(id)) {
+        this.beforeById.set(id, structuredClone(prev));
+      }
+    }
+  }
+
+  getCreatedIds(): EntityId[] {
+    return [...this.createdIds];
+  }
+
+  execute(doc: DrawingDocument): DrawingDocument {
+    assertChamferCommitAllowed(
+      doc,
+      this.replacements,
+      this.removedIds,
+      this.created,
+    );
+    let next = doc;
+    if (this.removedIds.length > 0) {
+      next = removeEntities(next, this.removedIds);
+    }
+    for (const entity of this.replacements) {
+      if (getEntity(next, entity.id)) {
+        next = replaceEntity(next, structuredClone(entity));
+      } else {
+        next = addEntity(next, structuredClone(entity));
+      }
+    }
+    for (const entity of this.created) {
+      if (!getEntity(next, entity.id)) {
+        next = addEntity(next, structuredClone(entity));
+      }
+    }
+    return next;
+  }
+
+  undo(doc: DrawingDocument): DrawingDocument {
+    let next = removeEntities(doc, this.createdIds);
+    for (const [id, before] of this.beforeById) {
+      if (getEntity(next, id)) {
+        next = replaceEntity(next, structuredClone(before));
+      } else {
+        next = addEntity(next, structuredClone(before));
+      }
+    }
+    return next;
+  }
+}
+
+/**
  * Fillet: one transactional undo unit for replacements + created arc.
  * Built from a pre-validated FilletComputeResult (FilletEngine).
  */
@@ -589,7 +736,7 @@ export class FilletEntitiesCommand implements Command {
       throw new Error('Fillet produced invalid geometry');
     }
     const byId = new Map(documentEntities.map((e) => [e.id, e]));
-    this.replacements = result.replacements.map((e) => {
+    this.replacements = result.replacements.map((e: Entity) => {
       const prev = byId.get(e.id);
       if (prev) this.beforeById.set(e.id, structuredClone(prev));
       const kept = structuredClone(e);

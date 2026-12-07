@@ -235,6 +235,18 @@ export class CadCommandEngine {
     setEngineRectangleConstraints(this.running.state, length, width);
   }
 
+  /** Patch fields on the active command state (e.g. chamfer distances from ribbon). */
+  patchRunningState(partial: Record<string, unknown>): void {
+    if (!this.running) return;
+    Object.assign(this.running.state, partial);
+  }
+
+  /** Read a snapshot of the active command state (for ribbon sync). */
+  getRunningState(): Record<string, unknown> | null {
+    if (!this.running) return null;
+    return { ...(this.running.state as Record<string, unknown>) };
+  }
+
   getStatusMessage(): string | null {
     return this.running?.status ?? this.message;
   }
@@ -706,6 +718,18 @@ export class CadCommandEngine {
       }
       if (isDistanceResult(parsed) && parsed.ok) {
         if (!r.lastPoint) {
+          // No base point yet — let the command treat the number as an option
+          // value (e.g. CHAMFER/FILLET distance/radius), not direct distance.
+          if (prompt.options?.length || r.command.onText) {
+            const result = r.command.onText(
+              text,
+              prompt,
+              this.ctx(r.lastPoint),
+              r.state,
+            );
+            this.applyResult(result);
+            return;
+          }
           r.message = 'No base point for direct distance';
           return;
         }

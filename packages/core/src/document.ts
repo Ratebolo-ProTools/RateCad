@@ -203,6 +203,11 @@ export function createEmptyDocument(
       trimEraseUntrimmable: settings?.trimEraseUntrimmable ?? false,
       filletRadius: settings?.filletRadius ?? 0,
       filletTrim: settings?.filletTrim ?? true,
+      chamferA: settings?.chamferA ?? 0,
+      chamferB: settings?.chamferB ?? 0,
+      chamferC: settings?.chamferC ?? 0,
+      chamferD: settings?.chamferD ?? 0,
+      chamMode: settings?.chamMode === 1 ? 1 : 0,
       linetypeScale: settings?.linetypeScale ?? 1,
       showLineweights: settings?.showLineweights ?? true,
       currentAppearance: {

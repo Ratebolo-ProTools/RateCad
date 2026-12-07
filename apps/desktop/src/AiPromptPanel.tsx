@@ -157,7 +157,7 @@ export function AiPromptPanel({
         </button>
       </div>
       <p className="ai-lead">
-        Preview a drawing, STRETCH, or OFFSET, then apply it. Other
+        Preview a drawing, STRETCH, OFFSET, or CHAMFER, then apply it. Other
         modification previews identify the object only and do not change
         the drawing.
       </p>

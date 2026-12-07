@@ -466,8 +466,21 @@ export interface DrawingSettings {
   trimEraseUntrimmable: boolean;
   /** Current FILLET radius in world units (does not affect existing fillets). */
   filletRadius: number;
-  /** FILLET Trim mode — trim/extend sources to the arc (default true). */
+  /**
+   * Shared FILLET/CHAMFER trim mode (RateCAD TRIMMODE equivalent).
+   * When true, trim/extend sources to fillet arc or chamfer line endpoints.
+   */
   filletTrim: boolean;
+  /** CHAMFERA — first chamfer distance for Distance method (world units). */
+  chamferA: number;
+  /** CHAMFERB — second chamfer distance for Distance method (world units). */
+  chamferB: number;
+  /** CHAMFERC — first distance for Angle method (world units). */
+  chamferC: number;
+  /** CHAMFERD — chamfer angle in degrees for Angle method. */
+  chamferD: number;
+  /** CHAMMODE — 0 = Distance method, 1 = Angle method. */
+  chamMode: 0 | 1;
   /** Current (default) appearance for newly created objects. */
   currentAppearance: CurrentAppearance;
   /** Global linetype scale multiplier (model space). */

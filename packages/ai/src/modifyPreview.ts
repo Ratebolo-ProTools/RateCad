@@ -1,12 +1,14 @@
 import type {
   DrawingDocument,
   Entity,
+  EntityId,
   LengthUnit,
   Vec2,
   WorkspaceMode,
 } from '@ratecad/core';
 import {
   BatchCommand,
+  ChamferEntitiesCommand,
   OffsetEntityCommand,
   StretchEntitiesCommand,
 } from '@ratecad/commands';
@@ -14,11 +16,18 @@ import type { CommandBus } from '@ratecad/commands';
 import {
   LENGTH_UNIT_LABELS,
   applyStretch,
+  chamferPolylineAll,
+  chamferRectangleAll,
+  computeChamfer,
   computeOffset,
   formatWorldLength,
   getDefiningPoints,
+  intersectInfiniteLines,
   isSupportedOffsetSource,
   parseLength,
+  validateChamferResult,
+  type ChamferMethod,
+  type ChamferOptions,
   type StretchPointKey,
   type StretchTarget,
 } from '@ratecad/geometry';
@@ -33,6 +42,7 @@ export const MODIFY_OPERATIONS = [
   'trim',
   'extend',
   'fillet',
+  'chamfer',
   'mirror',
   'rotate',
   'scale',
@@ -43,7 +53,6 @@ export type ModifyOperation = (typeof MODIFY_OPERATIONS)[number];
 const UNSUPPORTED_VERBS = new Set([
   'erase',
   'delete',
-  'chamfer',
   'explode',
   'join',
   'break',
@@ -77,6 +86,12 @@ export function classifyCadPrompt(prompt: string): PromptClass {
   ) {
     return { kind: 'modify', operation: 'stretch' };
   }
+  if (
+    /\b(chamfer|bevel)\b/.test(text) ||
+    /\bsharp\s+corner\b/.test(text) && /\bchamfer\b/.test(text)
+  ) {
+    return { kind: 'modify', operation: 'chamfer' };
+  }
   const verb = text.match(/^([a-z]+)\b/)?.[1];
   if (!verb) return { kind: 'draw' };
   if ((MODIFY_OPERATIONS as readonly string[]).includes(verb)) {
@@ -91,6 +106,27 @@ export interface PreparedStretchPayload {
   delta: Vec2;
   documentUpdatedAt: string;
   /** Stable roster fingerprint so same-ms updates cannot slip past stale checks. */
+  entityRoster: string;
+  entityFingerprints: Record<string, string>;
+  selectionIds: string[];
+}
+
+export interface PreparedChamferPayload {
+  mode: 'pair' | 'polyline' | 'rectangle-all' | 'rectangle-corner';
+  firstEntityId: string;
+  secondEntityId?: string;
+  firstPick?: Vec2;
+  secondPick?: Vec2;
+  options: {
+    method: ChamferMethod;
+    distance1: number;
+    distance2: number;
+    angleDistance: number;
+    angleDeg: number;
+    trim: boolean;
+    allowRectangleConversion?: boolean;
+  };
+  documentUpdatedAt: string;
   entityRoster: string;
   entityFingerprints: Record<string, string>;
   selectionIds: string[];
@@ -150,6 +186,18 @@ export type PreparedModify =
       executionNote: string;
       entities: EntityDescription[];
       offset: PreparedOffsetPayload;
+    }
+  | {
+      kind: 'modify';
+      canApply: true;
+      prompt: string;
+      operation: 'chamfer';
+      summary: string;
+      assumptions: string[];
+      unitsLabel: string;
+      executionNote: string;
+      entities: EntityDescription[];
+      chamfer: PreparedChamferPayload;
     };
 
 export type ModifyPreviewResult =
@@ -180,6 +228,9 @@ export function previewModifyPrompt(
   }
   if (operation === 'offset') {
     return previewOffsetPrompt(prompt, document);
+  }
+  if (operation === 'chamfer') {
+    return previewChamferPrompt(prompt, document);
   }
   return previewIdentifyOnly(prompt, document, operation);
 }
@@ -592,6 +643,589 @@ function previewOffsetPrompt(
       },
     },
   };
+}
+
+function readChamferLengthValues(
+  prompt: string,
+  worldUnit: LengthUnit,
+  displayUnit: LengthUnit,
+): number[] {
+  const values: number[] = [];
+  const re =
+    /(\d+(?:\.\d+)?)\s*(millimeters?|millimetres?|mm|centimeters?|centimetres?|cm|meters?|metres?|m|inches|inch|in|feet|foot|ft|')\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(prompt)) != null) {
+    const parsed = parseLength(match[0], worldUnit, displayUnit);
+    if (parsed && parsed.worldValue >= 0 && Number.isFinite(parsed.worldValue)) {
+      values.push(parsed.worldValue);
+    }
+  }
+  return values;
+}
+
+function readChamferMethod(
+  normalized: string,
+  document: DrawingDocument,
+): ChamferMethod {
+  if (/\bangle\s+method\b/.test(normalized) || /\bchamfer\s+angle\b/.test(normalized)) {
+    return 'angle';
+  }
+  if (/\bdistance\s+method\b/.test(normalized)) return 'distance';
+  return document.settings.chamMode === 1 ? 'angle' : 'distance';
+}
+
+function chamferOptionsFromPrompt(
+  prompt: string,
+  document: DrawingDocument,
+): { ok: true; options: ChamferOptions } | { ok: false; error: string } {
+  const normalized = normalizeDrawPrompt(prompt);
+  const worldUnit = document.settings.worldUnit ?? 'ft';
+  const displayUnit = document.settings.units;
+  const lengths = readChamferLengthValues(prompt, worldUnit, displayUnit);
+  const method = readChamferMethod(normalized, document);
+  const trim = /\b(?:without\s+trimming|no[\s-]?trim|do\s+not\s+trim)\b/.test(
+    normalized,
+  )
+    ? false
+    : document.settings.filletTrim !== false;
+
+  if (method === 'angle') {
+    const angleMatch = normalized.match(/(-?\d+(?:\.\d+)?)\s*(?:deg|degrees|°)/);
+    const angleDeg = angleMatch
+      ? Number(angleMatch[1])
+      : document.settings.chamferD ?? 45;
+  if (!Number.isFinite(angleDeg)) {
+      return {
+        ok: false,
+        error: `CHAMFER angle method needs an angle in degrees. ${NOT_CREATED}`,
+      };
+    }
+    const angleDistance =
+      lengths[0] ?? document.settings.chamferC ?? 0;
+    if (!(angleDistance >= 0)) {
+      return {
+        ok: false,
+        error: `CHAMFER angle method needs a length on the first line. ${NOT_CREATED}`,
+      };
+    }
+    return {
+      ok: true,
+      options: {
+        method: 'angle',
+        distance1: 0,
+        distance2: 0,
+        angleDistance,
+        angle: (angleDeg * Math.PI) / 180,
+        trim,
+        currentLayerId: document.currentLayerId,
+      },
+    };
+  }
+
+  const sharp =
+    /\bsharp\s+corner\b/.test(normalized) &&
+    (/\bchamfer\b/.test(normalized) || /\bbevel\b/.test(normalized));
+  const d1 = sharp ? 0 : (lengths[0] ?? document.settings.chamferA ?? 0);
+  const d2 = sharp ? 0 : (lengths[1] ?? lengths[0] ?? document.settings.chamferB ?? d1);
+  if (!sharp && lengths.length === 0 && d1 <= 0 && d2 <= 0) {
+    return {
+      ok: false,
+      error: `CHAMFER needs one or two distances (for example 6 inches or 150 mm). ${NOT_CREATED}`,
+    };
+  }
+  return {
+    ok: true,
+    options: {
+      method: 'distance',
+      distance1: d1,
+      distance2: d2,
+      angleDistance: 0,
+      angle: 0,
+      trim,
+      currentLayerId: document.currentLayerId,
+    },
+  };
+}
+
+function lineEndpointsForChamfer(
+  entity: Entity,
+): readonly [Vec2, Vec2] | null {
+  if (entity.type === 'line') {
+    return [entity.geometry.start, entity.geometry.end];
+  }
+  if (entity.type === 'wall') {
+    return [entity.geometry.start, entity.geometry.end];
+  }
+  return null;
+}
+
+function pickAlongSegment(corner: Vec2, start: Vec2, end: Vec2): Vec2 {
+  const useStart = Math.hypot(start.x - corner.x, start.y - corner.y) <
+    Math.hypot(end.x - corner.x, end.y - corner.y);
+  const other = useStart ? end : start;
+  const dx = other.x - corner.x;
+  const dy = other.y - corner.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-9) return { ...corner };
+  const step = Math.min(len * 0.25, Math.max(len - 1e-6, 0.05));
+  return {
+    x: corner.x + (dx / len) * step,
+    y: corner.y + (dy / len) * step,
+  };
+}
+
+function inferChamferPicks(
+  first: Entity,
+  second: Entity,
+): { ok: true; firstPick: Vec2; secondPick: Vec2 } | { ok: false; error: string } {
+  const a = lineEndpointsForChamfer(first);
+  const b = lineEndpointsForChamfer(second);
+  if (!a || !b) {
+    return {
+      ok: false,
+      error: `CHAMFER pair mode needs two lines or walls. ${NOT_CREATED}`,
+    };
+  }
+  let corner: Vec2 | null = null;
+  let best = Infinity;
+  for (const pa of a) {
+    for (const pb of b) {
+      const d = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+      if (d < best) {
+        best = d;
+        corner = d < 1e-6 ? pa : { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 };
+      }
+    }
+  }
+  if (!corner || best > 0.05) {
+    const hit = intersectInfiniteLines(a[0], a[1], b[0], b[1]);
+    if (!hit) {
+      return {
+        ok: false,
+        error: `These objects do not share a clear corner for CHAMFER. ${NOT_CREATED}`,
+      };
+    }
+    corner = hit;
+  }
+  return {
+    ok: true,
+    firstPick: pickAlongSegment(corner, a[0], a[1]),
+    secondPick: pickAlongSegment(corner, b[0], b[1]),
+  };
+}
+
+function chamferPolylineIntent(normalized: string): boolean {
+  return /\b(all\s+corners|every\s+corner|chamfer\s+(?:the\s+)?(?:entire\s+)?(?:polyline|rectangle)|bevel\s+all|all\s+four\s+corners)\b/.test(
+    normalized,
+  );
+}
+
+function rectangleConversionAuthorized(normalized: string): boolean {
+  return /\b(?:convert(?:ing)?(?:\s+(?:the|this))?\s+rectangle|authorize(?:d)?\s+conversion|confirm(?:ed)?\s+conversion|allow(?:ed)?\s+conversion|as\s+(?:a\s+)?closed\s+polyline|to\s+(?:a\s+)?(?:closed\s+)?polyline)\b/.test(
+    normalized,
+  );
+}
+
+type CompassCorner = 'NE' | 'NW' | 'SE' | 'SW';
+
+function readCompassCorner(normalized: string): CompassCorner | null {
+  if (/\b(?:north[\s-]*east|northeast|\bne\b)\b/.test(normalized)) return 'NE';
+  if (/\b(?:north[\s-]*west|northwest|\bnw\b)\b/.test(normalized)) return 'NW';
+  if (/\b(?:south[\s-]*east|southeast|\bse\b)\b/.test(normalized)) return 'SE';
+  if (/\b(?:south[\s-]*west|southwest|\bsw\b)\b/.test(normalized)) return 'SW';
+  return null;
+}
+
+function rectangleCornerPicks(
+  rect: Extract<Entity, { type: 'rectangle' }>,
+  corner: CompassCorner,
+): { firstPick: Vec2; secondPick: Vec2 } {
+  const minX = Math.min(rect.geometry.corner1.x, rect.geometry.corner2.x);
+  const maxX = Math.max(rect.geometry.corner1.x, rect.geometry.corner2.x);
+  const minY = Math.min(rect.geometry.corner1.y, rect.geometry.corner2.y);
+  const maxY = Math.max(rect.geometry.corner1.y, rect.geometry.corner2.y);
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  switch (corner) {
+    case 'NE':
+      return {
+        firstPick: { x: maxX, y: midY },
+        secondPick: { x: midX, y: maxY },
+      };
+    case 'NW':
+      return {
+        firstPick: { x: minX, y: midY },
+        secondPick: { x: midX, y: maxY },
+      };
+    case 'SE':
+      return {
+        firstPick: { x: maxX, y: midY },
+        secondPick: { x: midX, y: minY },
+      };
+    case 'SW':
+      return {
+        firstPick: { x: minX, y: midY },
+        secondPick: { x: midX, y: minY },
+      };
+  }
+}
+
+function previewChamferPrompt(
+  prompt: string,
+  document: DrawingDocument,
+): ModifyPreviewResult {
+  const normalized = normalizeDrawPrompt(prompt);
+  const worldUnit = document.settings.worldUnit ?? 'ft';
+  const displayUnit = document.settings.units;
+  const unitsLabel = `${LENGTH_UNIT_LABELS[displayUnit]} · stored in ${LENGTH_UNIT_LABELS[worldUnit]}`;
+
+  const optionsResult = chamferOptionsFromPrompt(prompt, document);
+  if (!optionsResult.ok) return optionsResult;
+
+  const polylineMode = chamferPolylineIntent(normalized);
+  const reference = readReference(prompt, normalized);
+  if (!reference.ok) return reference;
+  const resolved = resolveReference(
+    reference.reference,
+    document,
+    polylineMode ? 'chamfer' : 'chamfer',
+  );
+  if (!resolved.ok) return resolved;
+
+  const entities = resolved.entities
+    .map((desc) => document.entities.find((e) => e.id === desc.id))
+    .filter((e): e is Entity => Boolean(e));
+
+  if (entities.length === 0) {
+    return {
+      ok: false,
+      error: `No valid targets are selected. ${NOT_CREATED}`,
+    };
+  }
+
+  for (const entity of entities) {
+    const layer = document.layers.find((l) => l.id === entity.layerId);
+    if (!layer || layer.locked || !layer.visible) {
+      return {
+        ok: false,
+        error: `Layer for ${entity.id} is locked, hidden, or missing. ${NOT_CREATED}`,
+      };
+    }
+    if (entity.locked || !entity.visible) {
+      return {
+        ok: false,
+        error: `${entity.type} ${entity.id} is locked or hidden. ${NOT_CREATED}`,
+      };
+    }
+  }
+
+  let dry:
+    | ReturnType<typeof computeChamfer>
+    | ReturnType<typeof chamferPolylineAll>
+    | ReturnType<typeof chamferRectangleAll>;
+  let mode: PreparedChamferPayload['mode'] = 'pair';
+  let firstPick: Vec2 | undefined;
+  let secondPick: Vec2 | undefined;
+  let allowRectangleConversion = false;
+
+  if (polylineMode || entities.length === 1) {
+    const target = entities[0]!;
+    if (target.type === 'rectangle') {
+      const corner = readCompassCorner(normalized);
+      const authorized = rectangleConversionAuthorized(normalized);
+      if (!authorized) {
+        return {
+          ok: false,
+          error: `Rectangle CHAMFER requires explicit conversion authorization (for example: "convert the rectangle to a polyline"). ${NOT_CREATED}`,
+        };
+      }
+      allowRectangleConversion = true;
+      const opts = {
+        ...optionsResult.options,
+        allowRectangleConversion: true,
+      };
+      if (corner && !polylineMode) {
+        const picks = rectangleCornerPicks(target, corner);
+        firstPick = picks.firstPick;
+        secondPick = picks.secondPick;
+        mode = 'rectangle-corner';
+        dry = computeChamfer(
+          { entity: target, worldPoint: picks.firstPick },
+          { entity: target, worldPoint: picks.secondPick },
+          opts,
+          'chamfer-ai-preview' as EntityId,
+        );
+      } else {
+        mode = 'rectangle-all';
+        dry = chamferRectangleAll(target, opts);
+      }
+    } else if (target.type !== 'polyline') {
+      return {
+        ok: false,
+        error: `CHAMFER all-corners needs one polyline selected. ${NOT_CREATED}`,
+      };
+    } else {
+      mode = 'polyline';
+      dry = chamferPolylineAll(target, optionsResult.options);
+    }
+  } else {
+    if (entities.length !== 2) {
+      return {
+        ok: false,
+        error: `Select exactly two lines to chamfer between them, or one polyline for all corners. ${NOT_CREATED}`,
+      };
+    }
+    const picks = inferChamferPicks(entities[0]!, entities[1]!);
+    if (!picks.ok) return picks;
+    firstPick = picks.firstPick;
+    secondPick = picks.secondPick;
+    mode = 'pair';
+    dry = computeChamfer(
+      { entity: entities[0]!, worldPoint: picks.firstPick },
+      { entity: entities[1]!, worldPoint: picks.secondPick },
+      optionsResult.options,
+      'chamfer-ai-preview' as EntityId,
+    );
+  }
+
+  if (!dry.ok) {
+    return { ok: false, error: `${dry.reason} ${NOT_CREATED}` };
+  }
+  if (dry.requiresRectangleConversion && !allowRectangleConversion) {
+    return {
+      ok: false,
+      error: `Rectangle conversion is not authorized. ${NOT_CREATED}`,
+    };
+  }
+  if (!validateChamferResult(dry) || dry.requiresRectangleConversion) {
+    return {
+      ok: false,
+      error: `CHAMFER preview validation failed. ${NOT_CREATED}`,
+    };
+  }
+
+  const formatted =
+    optionsResult.options.method === 'distance'
+      ? `${formatWorldLength(optionsResult.options.distance1, worldUnit, displayUnit, { precision: 4 })} / ${formatWorldLength(optionsResult.options.distance2, worldUnit, displayUnit, { precision: 4 })}`
+      : `${formatWorldLength(optionsResult.options.angleDistance, worldUnit, displayUnit, { precision: 4 })} @ ${((optionsResult.options.angle * 180) / Math.PI).toFixed(2)}°`;
+
+  const summary = `CHAMFER — ${entities.map((e) => e.id).join(' + ')}. ${formatted}. Ready to apply.`;
+  const entityFingerprints: Record<string, string> = {};
+  for (const entity of entities) {
+    entityFingerprints[entity.id] = fingerprintEntity(entity);
+  }
+
+  const payload: PreparedChamferPayload = {
+    mode,
+    firstEntityId: entities[0]!.id,
+    secondEntityId: entities[1]?.id,
+    firstPick,
+    secondPick,
+    options: {
+      method: optionsResult.options.method,
+      distance1: optionsResult.options.distance1,
+      distance2: optionsResult.options.distance2,
+      angleDistance: optionsResult.options.angleDistance,
+      angleDeg: (optionsResult.options.angle * 180) / Math.PI,
+      trim: optionsResult.options.trim,
+      allowRectangleConversion: allowRectangleConversion || undefined,
+    },
+    documentUpdatedAt: document.meta.updatedAt,
+    entityRoster: rosterFingerprint(document),
+    entityFingerprints,
+    selectionIds: [...document.selection],
+  };
+
+  return {
+    ok: true,
+    prepared: {
+      kind: 'modify',
+      canApply: true,
+      prompt: prompt.trim(),
+      operation: 'chamfer',
+      summary,
+      assumptions: [
+        optionsResult.options.trim
+          ? 'Trim mode follows drawing TRIMMODE (filletTrim).'
+          : 'No Trim: source endpoints preserved; independent chamfer line(s).',
+        allowRectangleConversion
+          ? 'Rectangle → closed polyline conversion authorized by prompt.'
+          : 'Rectangle → polyline conversion is not applied from AI without authorization.',
+      ],
+      unitsLabel,
+      executionNote:
+        'Preview validated. Apply runs ChamferEntitiesCommand through the CommandBus (one undo).',
+      entities: resolved.entities,
+      chamfer: payload,
+    },
+  };
+}
+
+export function applyPreparedChamfer(
+  bus: CommandBus,
+  prepared: Extract<PreparedModify, { canApply: true; operation: 'chamfer' }>,
+  workspaceMode: WorkspaceMode,
+): ApplyModifyResult {
+  if (workspaceMode !== 'MODEL_SPACE') {
+    return {
+      ok: false,
+      error: 'AI CHAMFER works in model space. Switch to the Model tab and try again.',
+    };
+  }
+  const doc = bus.getDocument();
+  if (
+    doc.meta.updatedAt !== prepared.chamfer.documentUpdatedAt ||
+    rosterFingerprint(doc) !== prepared.chamfer.entityRoster
+  ) {
+    return {
+      ok: false,
+      error:
+        'The drawing changed after the CHAMFER preview. Generate the preview again.',
+    };
+  }
+  const expected = new Set(prepared.chamfer.selectionIds);
+  const current = new Set(doc.selection);
+  if (
+    expected.size > 0 &&
+    (expected.size !== current.size ||
+      [...expected].some((id) => !current.has(id)))
+  ) {
+    return {
+      ok: false,
+      error:
+        'Selection changed after the CHAMFER preview. Generate the preview again.',
+    };
+  }
+
+  const first = doc.entities.find((e) => e.id === prepared.chamfer.firstEntityId);
+  if (!first) {
+    return {
+      ok: false,
+      error: `Object ${prepared.chamfer.firstEntityId} is no longer in the drawing.`,
+    };
+  }
+  if (
+    fingerprintEntity(first) !==
+    prepared.chamfer.entityFingerprints[first.id]
+  ) {
+    return {
+      ok: false,
+      error: `Geometry for ${first.id} changed after the preview. Generate the preview again.`,
+    };
+  }
+
+  const opts: ChamferOptions = {
+    method: prepared.chamfer.options.method,
+    distance1: prepared.chamfer.options.distance1,
+    distance2: prepared.chamfer.options.distance2,
+    angleDistance: prepared.chamfer.options.angleDistance,
+    angle: (prepared.chamfer.options.angleDeg * Math.PI) / 180,
+    trim: prepared.chamfer.options.trim,
+    allowRectangleConversion:
+      prepared.chamfer.options.allowRectangleConversion === true,
+    currentLayerId: doc.currentLayerId,
+  };
+
+  let result:
+    | ReturnType<typeof computeChamfer>
+    | ReturnType<typeof chamferPolylineAll>
+    | ReturnType<typeof chamferRectangleAll>;
+
+  if (prepared.chamfer.mode === 'polyline') {
+    if (first.type !== 'polyline') {
+      return {
+        ok: false,
+        error: 'CHAMFER polyline target is no longer a polyline.',
+      };
+    }
+    result = chamferPolylineAll(first, opts);
+  } else if (prepared.chamfer.mode === 'rectangle-all') {
+    if (first.type !== 'rectangle') {
+      return {
+        ok: false,
+        error: 'CHAMFER rectangle target is no longer a rectangle.',
+      };
+    }
+    if (!opts.allowRectangleConversion) {
+      return {
+        ok: false,
+        error: 'Rectangle conversion is not authorized.',
+      };
+    }
+    result = chamferRectangleAll(first, opts);
+  } else if (prepared.chamfer.mode === 'rectangle-corner') {
+    if (first.type !== 'rectangle') {
+      return {
+        ok: false,
+        error: 'CHAMFER rectangle target is no longer a rectangle.',
+      };
+    }
+    if (
+      !opts.allowRectangleConversion ||
+      !prepared.chamfer.firstPick ||
+      !prepared.chamfer.secondPick
+    ) {
+      return {
+        ok: false,
+        error: 'Rectangle corner CHAMFER is incomplete or unauthorized.',
+      };
+    }
+    result = computeChamfer(
+      { entity: first, worldPoint: prepared.chamfer.firstPick },
+      { entity: first, worldPoint: prepared.chamfer.secondPick },
+      opts,
+      'chamfer-ai-apply' as EntityId,
+    );
+  } else {
+    const secondId = prepared.chamfer.secondEntityId;
+    const second = secondId
+      ? doc.entities.find((e) => e.id === secondId)
+      : undefined;
+    if (!second || !prepared.chamfer.firstPick || !prepared.chamfer.secondPick) {
+      return {
+        ok: false,
+        error: 'CHAMFER pair targets are incomplete.',
+      };
+    }
+    if (
+      fingerprintEntity(second) !==
+      prepared.chamfer.entityFingerprints[second.id]
+    ) {
+      return {
+        ok: false,
+        error: `Geometry for ${second.id} changed after the preview. Generate the preview again.`,
+      };
+    }
+    result = computeChamfer(
+      { entity: first, worldPoint: prepared.chamfer.firstPick },
+      { entity: second, worldPoint: prepared.chamfer.secondPick },
+      opts,
+      'chamfer-ai-apply' as EntityId,
+    );
+  }
+
+  if (!result.ok) {
+    return { ok: false, error: result.reason };
+  }
+  if (result.requiresRectangleConversion) {
+    return { ok: false, error: 'Rectangle conversion is not authorized.' };
+  }
+  if (!validateChamferResult(result)) {
+    return { ok: false, error: 'CHAMFER validation failed at apply time.' };
+  }
+
+  try {
+    bus.execute(new ChamferEntitiesCommand(result, doc.entities));
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'The CHAMFER could not be applied.',
+    };
+  }
 }
 
 export function applyPreparedOffset(
@@ -1257,6 +1891,19 @@ function readReference(
       reference: { mode: 'selected', type: singular(two[1]!), count: 2 },
     };
   }
+  const selectedPlural = normalized.match(
+    /\b(?:the\s+)?selected\s+(lines|circles|rectangles|polylines|objects|entities)\b/,
+  );
+  if (selectedPlural) {
+    return {
+      ok: true,
+      reference: {
+        mode: 'selected',
+        type: singular(selectedPlural[1]!),
+        count: 'many',
+      },
+    };
+  }
   const selected = normalized.match(
     /\bthe selected (line|circle|rectangle|polyline|arc|wall|object|entity)\b/,
   );
@@ -1440,6 +2087,26 @@ function readOperand(
       };
     }
     return { ok: true, detail: `radius ${formatted}` };
+  }
+  if (operation === 'chamfer') {
+    const lengths = readChamferLengthValues(
+      prompt,
+      worldUnit,
+      displayUnit,
+    );
+    if (lengths.length === 0 && !/\bsharp\s+corner\b/.test(normalized)) {
+      return {
+        ok: false,
+        error: `CHAMFER needs one or two distances. ${NOT_CREATED}`,
+      };
+    }
+    const detail =
+      lengths.length >= 2
+        ? `distances ${lengths.map((l) => formatWorldLength(l, worldUnit, displayUnit, { precision: 4 })).join(' / ')}`
+        : lengths.length === 1
+          ? `distance ${formatWorldLength(lengths[0]!, worldUnit, displayUnit, { precision: 4 })}`
+          : 'sharp corner (zero chamfer)';
+    return { ok: true, detail };
   }
   if (operation === 'rotate') {
     const angle = normalized.match(/(-?\d+(?:\.\d+)?)\s*(?:deg|degrees|°)/);

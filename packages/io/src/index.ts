@@ -692,6 +692,33 @@ function migrateDocument(
         typeof settingsRaw.filletTrim === 'boolean'
           ? settingsRaw.filletTrim
           : true,
+      chamferA:
+        typeof settingsRaw.chamferA === 'number' &&
+        Number.isFinite(settingsRaw.chamferA) &&
+        settingsRaw.chamferA >= 0
+          ? settingsRaw.chamferA
+          : 0,
+      chamferB:
+        typeof settingsRaw.chamferB === 'number' &&
+        Number.isFinite(settingsRaw.chamferB) &&
+        settingsRaw.chamferB >= 0
+          ? settingsRaw.chamferB
+          : 0,
+      chamferC:
+        typeof settingsRaw.chamferC === 'number' &&
+        Number.isFinite(settingsRaw.chamferC) &&
+        settingsRaw.chamferC >= 0
+          ? settingsRaw.chamferC
+          : 0,
+      chamferD:
+        typeof settingsRaw.chamferD === 'number' &&
+        Number.isFinite(settingsRaw.chamferD)
+          ? settingsRaw.chamferD
+          : 0,
+      chamMode:
+        settingsRaw.chamMode === 1 || settingsRaw.chamMode === 0
+          ? settingsRaw.chamMode
+          : 0,
       currentAppearance: parseCurrentAppearance(settingsRaw.currentAppearance),
       linetypeScale:
         typeof settingsRaw.linetypeScale === 'number' &&

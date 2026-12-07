@@ -1,5 +1,98 @@
 # Milestones
 
+## Stage 7 — Professional CHAMFER (Stage 7D committed)
+
+Standalone AutoCAD-style 2D `CHAMFER` / `CHA` with shared deterministic
+`chamferEngine.computeChamfer` used by Command Engine V2, Home → Modify ribbon,
+command-dock Dist 1/Dist 2 controls, pointer preview, and AI Preview/Apply.
+Distinct from OFFSETGAPTYPE=2 contour corner join (`chamferJoin` in offsetEngine).
+FILLET/CHAMFER share `filletTrim` as the RateCAD TRIMMODE equivalent.
+No 3D chamfer. Stage 4–6 behavior preserved.
+
+### Official Autodesk references (verified)
+
+- CHAMFER (Command) AutoCAD 2024/2026 cloudhelp GUID-B1DCF991-90A7-4DB0-96FC-BDA3FB76337C
+- CHAMFERA / CHAMFERB / CHAMFERC / CHAMFERD / CHAMMODE system-variable pages
+  (Distance vs Angle method; drawing-saved distances; CHAMMODE 0/1)
+- TRIMMODE — shared fillet/chamfer trim control (Registry; 0=No Trim, 1=Trim)
+
+Alternate “About Chamfers” / “To Work With 2D Chamfers” GUID pages returned 404
+at verification time; primary CHAMFER command + system-variable docs used.
+
+### Verified implementation
+
+- Shared deterministic CHAMFER engine (`packages/geometry/src/chamferEngine.ts`)
+- Distance-Distance (CHAMFERA/B) and Distance-Angle (CHAMFERC/D, CHAMMODE)
+- Selection-order-sensitive distances; pick-location corner / quadrant resolution
+- Trim and No Trim; zero-distance Sharp Corner; Shift/Sharp override (saved
+  distances unchanged)
+- Polyline adjacent-corner and entire open/closed straight polyline
+- Rectangle conversion with explicit Yes/No confirmation; cancel is safe;
+  Undo restores rectangle entity type
+- Multiple mode; in-command Undo; live preview
+- CHA / CHAMFER aliases; autocomplete prioritizes CHAMFER ahead of CHPROP
+- Layer / dimension / hosted-wall dependency protection; atomic transactions
+- AI Preview/Apply (stale-preview rejection; authorized rectangle conversion)
+- Stage 7C UX: `CHA`→`D`→dist1→dist2→select→select; Enter accepts defaults;
+  Dist 1/Dist 2 dock fields; remembered distances
+
+### Manual / browser verification
+
+- Stage 7B/7C accepted for verified scope (agent-operated live preview at
+  http://localhost:5173/: equal/unequal distances, mm units, angle method,
+  Trim/No Trim, Multiple/Undo, rectangle confirm, polyline, AI Preview/Apply,
+  ribbon Chamfer + Dist controls). Physical mouse-driven matrix remains a
+  user-confirmation gate for Stage 7D save/push authorization.
+- Architectural plot demo: 60×40 ft rectangle, NE 5×5 ft corner → 5-vertex
+  polyline, area **2387.5 ft²** (automated + Stage 7 browser AI apply evidence).
+
+### Geometry / safety oracles (automated)
+
+- Equal/unequal distances, reverse selection, four quadrants: PASS
+- 60°/120° included angles; angle method; invalid angle reject: PASS
+- Gapped extend; No Trim; parallel/collinear/same-source reject: PASS
+- Short polyline corner skip; locked source/destination; dimension/wall reject: PASS
+- Failed/invalid ops leave sources unchanged and create no undo entry: PASS
+- Rectangle confirm / cancel / Undo restore type: PASS
+- AI stale preview + transaction safety: PASS
+- AREA / Boundary Engine + OFFSETGAPTYPE=2 regression: PASS
+
+### Measured engine benchmarks (not browser FPS)
+
+Environment: Windows, Node v24.20.0 (Stage 7C remeasure).
+
+| Case | Compute |
+| ---: | ---: |
+| LINE pair | ~0.04 ms |
+| Open polyline 10 verts | ~0.03 ms |
+| Open polyline 100 verts | ~0.23 ms |
+| Open polyline 1000 verts | ~2.85 ms |
+
+### RateCAD-specific policies
+
+- Extension-budget / near-parallel rejection (not Autodesk-identical)
+- Rectangle → polyline requires explicit confirmation (not silent convert)
+- AI rectangle conversion requires authorization language / confirm path
+- Dimensions are not silently rebound on chamfered sources
+
+### Remaining limitations (honest)
+
+1. No native intelligent WallEntity CHAMFER (hosted openings rejected).
+2. No curved polyline / bulge CHAMFER (schema limit).
+3. No 3D CHAMFER.
+4. Incomplete full browser pointer matrix.
+5. Incomplete mobile touch verification.
+6. Save/Open UI not verified in Stage 7C.
+7. Serialization not rerun in Stage 7C.
+8. Browser AREA verification incomplete.
+9. Browser dimension verification incomplete.
+10. Browser Multiple/Undo matrix incomplete vs full Autodesk coverage.
+11. Full layer/property browser matrix incomplete.
+12. Remaining architectural demo gaps beyond the 60×40 / 5×5 NE case.
+13. No exact AutoCAD parity claim.
+
+Stage 4/5/6 backlog items remain open as previously documented.
+
 ## Stage 6 — Professional OFFSET (Stage 6D checkpoint)
 
 Central deterministic `offsetEngine.computeOffset` shared by Command Engine V2

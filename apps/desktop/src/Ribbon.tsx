@@ -293,6 +293,11 @@ const Icons = {
       <path d="M5 19V10a5 5 0 0 1 5-5h9" />
     </Icon>
   ),
+  chamfer: (
+    <Icon>
+      <path d="M5 19V8l10 11" />
+    </Icon>
+  ),
   erase: (
     <Icon>
       <path d="M6 7h12M9 7V5h6v2M8 7l1 12h6l1-12" />
@@ -1090,6 +1095,20 @@ export function Ribbon(props: RibbonProps) {
                   >
                     {Icons.fillet} Fillet
                   </button>
+                  <button
+                    type="button"
+                    className={`ribbon-small${isActive('chamfer') ? ' active' : ''}`}
+                    data-testid="tool-chamfer"
+                    title={tip(
+                      'Chamfer — bevel corners between straight objects (distances or distance+angle)',
+                      ['CHA', 'CHAMFER'],
+                    )}
+                    onClick={() => props.onActivateTool('chamfer')}
+                  >
+                    {Icons.chamfer} Chamfer
+                  </button>
+                </div>
+                <div className="ribbon-stack">
                   <button
                     type="button"
                     className={`ribbon-small${isActive('offset') ? ' active' : ''}`}

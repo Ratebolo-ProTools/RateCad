@@ -29,11 +29,12 @@ const MATCH_SCORE: Record<CommandSuggestion['matchKind'], number> = {
   recent: 100,
 };
 
-/** For 1–2 char input, ignore long secondary aliases (e.g. MEASUREGEOM for "M"). */
+/** For short input, ignore long secondary aliases (e.g. MEASUREGEOM for "M",
+ * CHANGEPROP for "CHA" — those must not outrank CHA→CHAMFER). */
 function aliasPrefixHits(aliases: string[], input: string): string[] {
   const hits = aliases.filter((a) => a.startsWith(input));
-  if (input.length <= 2) {
-    return hits.filter((a) => a.length <= input.length + 2);
+  if (input.length <= 3) {
+    return hits.filter((a) => a.length <= Math.max(input.length + 2, 4));
   }
   return hits;
 }

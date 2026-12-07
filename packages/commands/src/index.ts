@@ -31,9 +31,11 @@ export {
 } from './modifyCommands.js';
 export {
   ExtendEntityCommand,
+  ChamferEntitiesCommand,
   FilletEntitiesCommand,
   MirrorEntitiesCommand,
   OffsetEntityCommand,
+  assertChamferCommitAllowed,
   assertOffsetCommitAllowed,
   RotateEntitiesCommand,
   ScaleEntitiesCommand,

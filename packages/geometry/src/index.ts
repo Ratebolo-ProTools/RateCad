@@ -396,6 +396,23 @@ export {
 } from './filletEngine.js';
 
 export type {
+  ChamferComputeResult,
+  ChamferGeometry,
+  ChamferMethod,
+  ChamferOptions,
+  ChamferPick,
+  ChamferSkippedCorner,
+} from './chamferEngine.js';
+export {
+  chamferLineLine,
+  chamferPolylineAll,
+  chamferRectangleAll,
+  computeChamfer,
+  defaultChamferSettings,
+  validateChamferResult,
+} from './chamferEngine.js';
+
+export type {
   AreaCalculationMethod,
   AreaComputation,
   AreaError,

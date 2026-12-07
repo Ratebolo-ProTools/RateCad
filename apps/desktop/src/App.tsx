@@ -38,6 +38,7 @@ import {
 import {
   addLayout,
   clearSelection,
+  setSelection,
   createEmptyDocument,
   defaultPaperCamera,
   ensureLayouts,
@@ -941,6 +942,8 @@ export function App() {
   const [commandFeedback, setCommandFeedback] = useState<string | null>(null);
   const [rectLengthText, setRectLengthText] = useState('');
   const [rectWidthText, setRectWidthText] = useState('');
+  const [chamferD1Text, setChamferD1Text] = useState('');
+  const [chamferD2Text, setChamferD2Text] = useState('');
   const [engineUi, setEngineUi] = useState<CadCommandUiState | null>(null);
   /** Sticky ARC direction: true=CW, false=CCW, null=follow Ctrl/default. */
   const [arcPreferCw, setArcPreferCw] = useState<boolean | null>(null);
@@ -1977,6 +1980,165 @@ export function App() {
     if (ui.message) setCommandFeedback(ui.message);
     else if (ui.commandName) setCommandFeedback(ui.commandName);
   }, [clearCommandLine, refreshEngineUi, syncSession]);
+
+  const formatChamferDistance = useCallback((world: number) => {
+    const s = busRef.current.getDocument().settings;
+    return formatWorldLength(world, s.worldUnit ?? 'ft', s.units, {
+      precision: s.precision ?? 2,
+      fractionDenominator: ([1, 2, 4, 8, 16, 32].includes(s.fractionDenominator)
+        ? s.fractionDenominator
+        : 16) as 1 | 2 | 4 | 8 | 16 | 32,
+    });
+  }, []);
+
+  const syncChamferDistanceFields = useCallback(() => {
+    const running = engineRef.current?.getRunningState();
+    const s = busRef.current.getDocument().settings;
+    const d1 =
+      typeof running?.distance1 === 'number'
+        ? (running.distance1 as number)
+        : typeof s.chamferA === 'number'
+          ? s.chamferA
+          : 0;
+    const d2 =
+      typeof running?.distance2 === 'number'
+        ? (running.distance2 as number)
+        : typeof s.chamferB === 'number'
+          ? s.chamferB
+          : 0;
+    setChamferD1Text(formatChamferDistance(d1));
+    setChamferD2Text(formatChamferDistance(d2));
+  }, [formatChamferDistance]);
+
+  const applyChamferDistances = useCallback(
+    (d1Raw: string, d2Raw: string) => {
+      const units = busRef.current.getDocument().settings.units;
+      const worldUnit =
+        busRef.current.getDocument().settings.worldUnit ?? 'ft';
+      const d1 = d1Raw.trim()
+        ? parseLengthInput(d1Raw, units, worldUnit)
+        : null;
+      const d2 = d2Raw.trim()
+        ? parseLengthInput(d2Raw, units, worldUnit)
+        : null;
+      if (d1Raw.trim() && d1 == null) return;
+      if (d2Raw.trim() && d2 == null) return;
+      const prev = busRef.current.getDocument().settings;
+      const next1 = d1 ?? (typeof prev.chamferA === 'number' ? prev.chamferA : 0);
+      const next2 = d2 ?? (typeof prev.chamferB === 'number' ? prev.chamferB : 0);
+      busRef.current.updateWithoutHistory((doc) => ({
+        ...doc,
+        settings: {
+          ...doc.settings,
+          chamferA: next1,
+          chamferB: next2,
+          chamMode: 0,
+        },
+        meta: { ...doc.meta, updatedAt: new Date().toISOString() },
+      }));
+      engineRef.current?.patchRunningState({
+        distance1: next1,
+        distance2: next2,
+        method: 'distance',
+      });
+      setChamferD1Text(formatChamferDistance(next1));
+      setChamferD2Text(formatChamferDistance(next2));
+      setDoc(busRef.current.getDocument());
+      refreshEngineUi();
+    },
+    [formatChamferDistance, refreshEngineUi],
+  );
+
+  const submitChamferOption = useCallback(
+    (alias: string) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (!eng.isRunning() || eng.getRunningCommand()?.id !== 'chamfer') {
+        eng.start('chamfer');
+      }
+      eng.setBuffer(alias);
+      eng.confirm('enter');
+      refreshEngineUi();
+      syncChamferDistanceFields();
+    },
+    [refreshEngineUi, syncChamferDistanceFields],
+  );
+
+  const chamferUiActive =
+    session.activeTool === 'chamfer' || engineUi?.commandName === 'CHAMFER';
+
+  useEffect(() => {
+    if (!chamferUiActive) return;
+    syncChamferDistanceFields();
+  }, [
+    chamferUiActive,
+    syncChamferDistanceFields,
+    doc.settings.chamferA,
+    doc.settings.chamferB,
+    engineUi?.prompt,
+  ]);
+
+  // DEV-only live QA hook (browser self-tests). Not used by production UI.
+  useEffect(() => {
+    if (process.env.NODE_ENV === 'production') return;
+    const api = {
+      getDocument: () => busRef.current.getDocument(),
+      getCamera: () => ({ ...cameraRef.current }),
+      getEngineUi: () => engineRef.current?.getUiState() ?? null,
+      getRunningState: () => engineRef.current?.getRunningState() ?? null,
+      worldToClient: (world: { x: number; y: number }) => {
+        const canvas = document.querySelector('canvas');
+        if (!canvas) return null;
+        const rect = canvas.getBoundingClientRect();
+        const cam = cameraRef.current;
+        const sx = rect.width / 2 + (world.x - cam.centerX) * cam.zoom;
+        const sy = rect.height / 2 - (world.y - cam.centerY) * cam.zoom;
+        return { x: rect.left + sx, y: rect.top + sy, sx, sy, rect };
+      },
+      clickWorld: (world: { x: number; y: number }) => {
+        const canvas = document.querySelector('canvas');
+        const pt = api.worldToClient(world);
+        if (!canvas || !pt) return false;
+        const opts: MouseEventInit = {
+          bubbles: true,
+          cancelable: true,
+          clientX: pt.x,
+          clientY: pt.y,
+          button: 0,
+          buttons: 1,
+          view: window,
+        };
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse' }));
+        canvas.dispatchEvent(new MouseEvent('mousedown', opts));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', buttons: 0 }));
+        canvas.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 }));
+        canvas.dispatchEvent(new MouseEvent('click', { ...opts, buttons: 0 }));
+        return true;
+      },
+      summarizeLines: () => {
+        const ents = busRef.current.getDocument().entities.filter((e) => e.type === 'line');
+        return ents.map((e) => {
+          if (e.type !== 'line') return null;
+          const { start, end } = e.geometry;
+          const len = Math.hypot(end.x - start.x, end.y - start.y);
+          return {
+            id: e.id,
+            start: { ...start },
+            end: { ...end },
+            length: len,
+          };
+        });
+      },
+      selectEntities: (ids: string[]) => {
+        busRef.current.updateWithoutHistory((d) => setSelection(d, ids));
+        setDoc(busRef.current.getDocument());
+      },
+    };
+    (window as unknown as { __ratecadSelfTest?: typeof api }).__ratecadSelfTest = api;
+    return () => {
+      delete (window as unknown as { __ratecadSelfTest?: typeof api }).__ratecadSelfTest;
+    };
+  }, []);
 
   const applyRectangleDimensions = useCallback(
     (lengthRaw: string, widthRaw: string) => {
@@ -5522,7 +5684,13 @@ export function App() {
                     refreshEngineUi();
                   }
                 }}
-                placeholder="Type command (L, M, C, …) — Enter/Space"
+                placeholder={
+                  engineUi?.commandName && engineUi.defaultText
+                    ? `Enter accepts ${engineUi.defaultText.replace(/^<|>$/g, '')} — or type a value`
+                    : engineUi?.commandName
+                      ? engineUi.prompt
+                      : 'Type command (L, M, C, …) — Enter/Space'
+                }
                 aria-label="CAD command"
                 aria-autocomplete="list"
                 aria-controls="cad-command-suggestions"
@@ -5537,6 +5705,120 @@ export function App() {
                 Enter
               </button>
             </div>
+            {chamferUiActive ? (
+              <div
+                className="command-row chamfer-dims"
+                data-testid="chamfer-controls"
+              >
+                <label className="command-label" htmlFor="chamfer-d1-input">
+                  Dist 1
+                </label>
+                <input
+                  id="chamfer-d1-input"
+                  data-testid="chamfer-distance1"
+                  className="command-input dim"
+                  value={chamferD1Text}
+                  onChange={(e) => setChamferD1Text(e.target.value)}
+                  onBlur={() =>
+                    applyChamferDistances(chamferD1Text, chamferD2Text)
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyChamferDistances(chamferD1Text, chamferD2Text);
+                      commandInputRef.current?.focus();
+                    }
+                  }}
+                  placeholder="e.g. 2 or 230mm"
+                  aria-label="Chamfer distance 1"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <label className="command-label" htmlFor="chamfer-d2-input">
+                  Dist 2
+                </label>
+                <input
+                  id="chamfer-d2-input"
+                  data-testid="chamfer-distance2"
+                  className="command-input dim"
+                  value={chamferD2Text}
+                  onChange={(e) => setChamferD2Text(e.target.value)}
+                  onBlur={() =>
+                    applyChamferDistances(chamferD1Text, chamferD2Text)
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyChamferDistances(chamferD1Text, chamferD2Text);
+                      commandInputRef.current?.focus();
+                    }
+                  }}
+                  placeholder="e.g. 2 or 115mm"
+                  aria-label="Chamfer distance 2"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Distance method"
+                  onClick={() => submitChamferOption('D')}
+                >
+                  Dist
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Angle method"
+                  onClick={() => submitChamferOption('A')}
+                >
+                  Ang
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Trim / No trim"
+                  onClick={() => submitChamferOption('T')}
+                >
+                  Trim
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Multiple"
+                  onClick={() => submitChamferOption('M')}
+                >
+                  Mult
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Sharp corner (zero)"
+                  onClick={() => submitChamferOption('S')}
+                >
+                  Sharp
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Undo last chamfer in session"
+                  onClick={() => submitChamferOption('U')}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="command-go"
+                  title="Cancel CHAMFER"
+                  onClick={() => {
+                    engineRef.current?.handleEscape();
+                    refreshEngineUi();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
             {engineUi?.suggestionRows?.length ? (
               <div
                 id="cad-command-suggestions"
